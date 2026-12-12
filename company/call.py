@@ -142,10 +142,25 @@ def undelivered(doc, now=None) -> list:
             continue
         path = p.get('sid') and status._transcript(p['sid'])
         key = os.path.join(os.path.basename(os.path.dirname(report)), os.path.basename(report)).encode()
-        if path and any(key in line for line in status.reverse_lines(path)):
+        if path and _mentions(path, key):
             continue
         out.append((p, int((now - at) // 60)))
     return out
+
+
+def _mentions(path, key, chunk=1 << 20):
+    """整份对话记录分块从头扫：UI 设计那份 547 MB，送到的那条十几分钟后就不在尾部了。只占一块的内存。"""
+    # ponytail: 每次巡查都整份重读，几百 MB 一秒左右；单子多了再按 hand_at 记下读到的位置
+    try:
+        with open(path, 'rb') as f:
+            prev = b''
+            for block in iter(lambda: f.read(chunk), b''):
+                if key in prev + block:
+                    return True
+                prev = block[-len(key):]
+    except OSError:
+        pass
+    return False
 
 
 def _repoint(doc, pid, session, sid):

@@ -128,6 +128,15 @@ class TestCall(Case):
         got = call.undelivered(roster.load())
         self.assertEqual([(p['id'], m) for p, m in got], [('app-ios', 15)])
 
+    def test_undelivered_finds_delivery_far_from_transcript_tail(self):
+        # 12-13 实测：UI 设计的记录 547 MB，补发那条 20 分钟后就不在最后 8 MB 里了
+        sid = roster.by_id(roster.load(), 'app-ios')['sid']
+        r = self.hand('app-ios', sid, 15 * 60, said='汇报写进 %s 。' % paths.reports_dir('app-ios').joinpath('20261213-003252.md'))
+        path = paths.projects_dir() / '-Users-x' / (sid + '.jsonl')
+        with open(path, 'a') as f:
+            f.write(('{"type":"assistant","pad":"%s"}\n' % ('x' * 1000)) * 9000)
+        self.assertEqual(call.undelivered(roster.load()), [])
+
     def test_undelivered_skips_received_written_too_new_or_too_old(self):
         sid = roster.by_id(roster.load(), 'app-ios')['sid']
         for case in (dict(ago=15 * 60, said='任务…汇报写进 {r} 。'), dict(ago=15 * 60, said='别的', wrote=True),
