@@ -67,7 +67,7 @@ class TestTui(Case):
         self.st.check = ''
         with mock.patch.object(tui.time, 'time', return_value=now):
             self.assertEqual(tui.bottom_notice(self.st),
-                             '已切到 乙组织 · 卡住的会自动接上')
+                             '已切到 乙组织 · 浏览器扩展要重登')
         with mock.patch.object(tui.time, 'time', return_value=now + 301):
             self.assertEqual(tui.bottom_notice(self.st), '')
 

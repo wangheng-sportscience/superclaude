@@ -16,6 +16,7 @@ HANDOFF_AT = card.HANDOFF_AT  # 历史超过这么多 token、又没事等着他
 KIMI_REFRESH_INTERVAL = 600
 GROK_REFRESH_INTERVAL = 1800   # 抄一次要开一回 Grok 界面（十几秒），周额度也走得慢，半小时一次够了
 KIMI_REFRESH_COMMAND = '/opt/homebrew/bin/python3 ~/.kimi-code/statusline/quota.py refresh'
+NET_LABEL = '连不上模型'   # 停在连接报错上的会话，任务栏那一格写这个（resume.limit_label 用；render 靠它不把这种算进「额度用完」）
 
 
 def _grace():
@@ -39,7 +40,10 @@ def _parse(rows) -> dict:
         s = {
             'sid': r.get('sessionId'), 'name': r.get('name'), 'kind': r.get('kind'),
             'job': r.get('id') or None, 'alive': bool(r.get('pid')),
-            'busy': r.get('status') == 'busy' or r.get('state') == 'working',
+            # 12-04：App leader 进程没了，state 还停在 working，被当成在忙，拍板回话一直不送。没有进程的不算在忙
+            # 12-11：数据组 leader 进程在、status=idle，state 却停在 working，照样被当成在忙。status 有值就只信它，没值才退回看 state
+            'busy': r.get('status') == 'busy' or (r.get('status') is None and r.get('state') == 'working' and bool(r.get('pid'))),
+            'nostatus': r.get('status') is None,   # 这时的「在忙」是按 state 猜的，换班要再看它多久没动静
             'waiting': r.get('status') == 'waiting' or r.get('state') == 'blocked',
             'failed': r.get('state') == 'failed',
         }
@@ -134,7 +138,7 @@ def maybe_refresh_grok(now=None) -> bool:
 def of(person, snap, report) -> tuple:
     """（类别，文字）。历史太长、又不在忙也没事等他的，文字后加「该换班」，类别不变。"""
     cat, text = _of(person, snap, report)
-    if cat not in ('busy', 'wait', 'hot', 'none', 'ext') and (ctx_cached(person['sid']) or 0) > HANDOFF_AT:
+    if cat not in ('busy', 'wait', 'hot', 'quota', 'none', 'ext') and (ctx_cached(person['sid']) or 0) > HANDOFF_AT:
         text += ' · 该换班'
     return cat, text
 
@@ -155,6 +159,11 @@ def _of(person, snap, report) -> tuple:
     if s:
         if s.get('busy'):
             return 'busy', '在忙'
+    limit = limit_cached(sid)   # 卡在额度上的会话也是 blocked，别显示成「等回话」让他以为在等他
+    if limit:
+        from . import resume
+        return 'quota', resume.limit_label(limit)
+    if s:
         if s.get('waiting'):
             return 'wait', '等回话'
         if s.get('failed'):
@@ -211,11 +220,22 @@ def _stat_key(path):
 # 会话 ID -> (对话记录文件, (修改时间, 大小), 历史长度)。和 moved._seen 同一个做法。
 # ponytail: 没有对话记录的会话每次都重找一遍（同 moved）；这种人多了再记「没找到」
 _ctx = {}
+_lim = {}
 
 
 def ctx_cached(sid) -> Optional[int]:
     """context_tokens 加进程内缓存：对话记录的路径、修改时间、大小都没变就不重读。十几个任务栏每秒都在算，不能每次读文件尾。"""
-    hit = _ctx.get(sid)
+    return _file_cached(_ctx, sid, _tokens)
+
+
+def limit_cached(sid) -> Optional[dict]:
+    """卡在额度上的那一次（resume.limit_event），同样只在对话记录变了才重读。"""
+    from . import resume   # resume 引用了 status：放这里免得循环引用
+    return _file_cached(_lim, sid, lambda path: resume.limit_event(sid))
+
+
+def _file_cached(store, sid, read):
+    hit = store.get(sid)
     path = hit and hit[0]
     key = path and _stat_key(path)
     if not key:   # 第一次看，或者文件不在原处了：重新找
@@ -225,8 +245,8 @@ def ctx_cached(sid) -> Optional[int]:
             return None
     if hit and hit[:2] == (path, key):
         return hit[2]
-    n = _tokens(path)   # 先取修改时间再读：读的时候又写了，下次时间对不上会重读，不会把旧数记成新的
-    _ctx[sid] = (path, key, n)
+    n = read(path)   # 先取修改时间再读：读的时候又写了，下次时间对不上会重读，不会把旧数记成新的
+    store[sid] = (path, key, n)
     return n
 
 

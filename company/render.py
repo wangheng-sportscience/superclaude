@@ -10,13 +10,14 @@ from . import org, paths, status
 
 SPIN = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
 FG = {'text': '205;214;244', 'dim': '127;132;156', 'accent': '137;180;250',
-      'busy': '166;227;161', 'wait': '249;226;175', 'idle': '127;132;156', 'hot': '243;139;168',
+      'busy': '166;227;161', 'wait': '249;226;175', 'idle': '127;132;156', 'hot': '243;139;168', 'quota': '243;139;168',
       'report': '137;180;250', 'off': '88;91;112', 'none': '88;91;112', 'ext': '203;166;247',
       'lead': '250;179;135',      # leader 的名字用橙色
       'console': '148;226;213',   # 总裁办公室：青色加粗
       'other': '205;214;244'}
 RST, BOLD, UNBOLD = '\x1b[0m', '\x1b[1m', '\x1b[22m'
 SEL_BG = '\x1b[48;2;49;50;68m'
+ALERT = '\x1b[48;2;243;139;168m\x1b[38;2;30;30;46m' + BOLD   # 额度用完：红底深字整行
 _ANSI = re.compile(r'\x1b\[[0-9;]*m')
 
 
@@ -59,6 +60,9 @@ def build_rows(people, snap, reports, outside=0):
     if snap.get('stale'):
         right = '状态可能过期' + (' · ' + right if right else '')
     rows = [{'kind': 'head', 'right': right}]
+    quota = sum(1 for c, text in sts.values() if c == 'quota' and text != status.NET_LABEL)   # 连不上模型的换模型也没用，不算
+    if quota:   # 12-04 老板要的：哪个模型额度用完了，左边一眼看得见
+        rows.append({'kind': 'alert', 'text': '%d 个额度用完 · 去那页 /model 换模型' % quota})
     dept = None
     for p in people:
         d = p.get('dept') or ''
@@ -103,6 +107,8 @@ def render_line(row, width, me, is_cur, tick=0):   # is_cur 已不画箭头，�
         return ' ' * (width - dw(right)) + fg('wait') + right + RST
     if k == 'dept':
         return BOLD + fg('text') + pad(' ' + row['text'], width) + RST
+    if k == 'alert':
+        return ALERT + pad(' ' + row['text'], width) + RST
     if k == 'more':
         return fg('accent') + pad(' ' + row['text'], width) + RST
     mark = '›' if k == 'person' and row['pid'] == me else ' '

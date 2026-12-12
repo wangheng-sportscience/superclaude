@@ -53,6 +53,11 @@ class TestCard(Case):
         self.assertIn('（leader）', t); self.assertIn('superclaude call', t); self.assertIn('superclaude handoff', t)
         self.assertNotIn('superclaude find', t)
 
+    def test_leader_card_warns_exit_code_3_is_not_sent(self):
+        # 12-13 00:2x App leader 把 `superclaude call … | tail` 的退出码 3 吞了，以为派出去了，老板要睡了才发现 UI 没收到
+        t = card.text_for(self.doc, SID_APP)
+        self.assertIn('退出码 3', t); self.assertIn('没派出去', t); self.assertIn('| tail', t)
+
     def test_leader_card_has_acceptance_and_ask_command(self):
         # 派活带验收命令；要老板定的事改由拍板页收集，不再写汇报小节
         t = card.text_for(self.doc, SID_APP)

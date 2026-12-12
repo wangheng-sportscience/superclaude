@@ -12,6 +12,7 @@
     --bg:#F3F6F5;--card:#FFFFFF;--ink:#14201C;--sub:#5C6B66;--line:#E1E7E4;
     --green:#24C789;--deep:#0B5748;--tint:#E9F8F1;--warn:#9A5B06;--warn-bg:#FFF3DC;--code:#EEF2F0;
     --shadow:0 1px 2px rgba(16,40,32,.06),0 6px 20px rgba(16,40,32,.05);
+    --w:760px;
   }
   @media (prefers-color-scheme:dark){
     :root{--bg:#0D1412;--card:#161F1C;--ink:#E8EFEC;--sub:#9BAEA7;--line:#27342F;
@@ -23,20 +24,20 @@
   button{font:inherit;color:inherit;cursor:pointer;-webkit-tap-highlight-color:transparent}
   header{background:linear-gradient(152deg,#08453A 0%,#0B5748 38%,#0F3E55 100%);color:#fff;
     padding:calc(18px + env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) 16px max(16px,env(safe-area-inset-left))}
-  .bar{max-width:760px;margin:0 auto;display:flex;align-items:flex-end;justify-content:space-between;gap:12px}
+  .bar{max-width:var(--w);margin:0 auto;display:flex;align-items:flex-end;justify-content:space-between;gap:12px}
   h1{margin:0;font-size:24px;line-height:1.3;letter-spacing:.02em}
   .sub{margin:2px 0 0;opacity:.9;font-size:14px}
   .stamp{background:rgba(255,255,255,.18);border:0;border-radius:999px;padding:7px 16px;font-size:14px;color:#fff;white-space:nowrap}
   .stamp:active{background:rgba(255,255,255,.3)}
   nav{position:sticky;top:0;z-index:5;background:var(--bg);border-bottom:1px solid var(--line)}
-  .chips{max-width:760px;margin:0 auto;display:flex;gap:8px;overflow-x:auto;padding:10px max(16px,env(safe-area-inset-right)) 10px max(16px,env(safe-area-inset-left));scrollbar-width:none}
+  .chips{max-width:var(--w);margin:0 auto;display:flex;gap:8px;overflow-x:auto;padding:10px max(16px,env(safe-area-inset-right)) 10px max(16px,env(safe-area-inset-left));scrollbar-width:none}
   .chips::-webkit-scrollbar{display:none}
   .chip{flex:none;border:1px solid var(--line);background:var(--card);border-radius:999px;padding:5px 14px;font-size:14px;color:var(--sub)}
   .chip b{font-weight:600;color:var(--ink);margin-left:4px}
   .chip.on{background:var(--deep);border-color:var(--deep);color:#fff}
   .chip.on b{color:#fff}
   @media (prefers-color-scheme:dark){.chip.on,.chip.on b{color:#0D1412}}
-  main{max-width:760px;margin:0 auto;padding:8px max(16px,env(safe-area-inset-right)) calc(72px + env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left))}
+  main{max-width:var(--w);margin:0 auto;padding:8px max(16px,env(safe-area-inset-right)) calc(72px + env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left))}
   h2{font-size:14px;font-weight:600;color:var(--sub);margin:22px 2px 10px;display:flex;align-items:center;gap:8px}
   h2 span{background:var(--line);color:var(--ink);border-radius:999px;padding:0 9px;font-size:12px;line-height:20px}
   .card{background:var(--card);border-radius:16px;box-shadow:var(--shadow);border:1px solid var(--line);padding:16px;margin:0 0 14px}
@@ -58,9 +59,19 @@
   th{background:var(--code);font-weight:600;white-space:nowrap}
   .md.clip{max-height:11.5em;overflow:hidden;-webkit-mask-image:linear-gradient(#000 70%,transparent);mask-image:linear-gradient(#000 70%,transparent)}
   .more{border:0;background:none;color:var(--deep);padding:4px 0;font-size:14px}
+  /* 没写进正文的图和视频直接摆出来，不用一个个点开。一个就占满，多个并排好比 */
+  .shots{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(260px,100%),1fr));gap:12px;margin-top:12px}
+  .shots figure{margin:0;min-width:0}
+  .shots img,.shots video{display:block;width:100%;max-height:70vh;object-fit:contain;border-radius:10px;border:1px solid var(--line);background:var(--code)}
+  .shots.one img,.shots.one video{width:auto;max-width:100%}
+  .shots .wide{grid-column:1/-1}   /* 横着的自己占一行：和竖图挤一行会留一大块空白，本身也太小看不清 */
+  .shots img:not(.ok){min-height:200px}
+  .shots figcaption{font-size:13px;color:var(--sub);margin-top:4px;overflow-wrap:anywhere}
+  .zoom{display:block;cursor:zoom-in}
   .files{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;font-size:14px}
   .files a{border:1px solid var(--line);border-radius:8px;padding:3px 10px;text-decoration:none}
-  .opts{display:grid;gap:10px;margin-top:14px}
+  .pick{margin-top:14px}
+  .opts{display:grid;gap:10px}
   .opt{display:grid;grid-template-columns:auto 1fr;gap:2px 12px;align-items:start;text-align:left;width:100%;
     background:var(--card);border:1.5px solid var(--line);border-radius:12px;padding:12px 14px;min-height:52px}
   .opt .k{grid-row:span 3;min-width:30px;height:30px;padding:0 8px;border-radius:8px;background:var(--code);display:grid;place-items:center;font-weight:700;font-size:14px}
@@ -90,6 +101,29 @@
   #toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom));transform:translate(-50%,20px);max-width:86vw;background:#14201C;color:#fff;
     border-radius:12px;padding:10px 18px;font-size:14px;opacity:0;pointer-events:none;transition:.2s}
   #toast.show{opacity:1;transform:translate(-50%,0)}
+  .dones{display:grid;gap:14px;grid-template-columns:repeat(auto-fill,minmax(min(360px,100%),1fr))}
+  .dones .card{margin:0}
+  /* 电脑上左右摆：左边详情，右边选项。右边粘在屏幕上，详情翻多长都不用回头找选项；正文也就不用折了 */
+  @media (min-width:1040px){
+    :root{--w:1280px}
+    .ask{display:grid;grid-template-columns:minmax(0,1fr) 404px;column-gap:24px;align-items:start;padding:20px 20px 20px 24px}
+    .pick{margin-top:0;position:sticky;top:calc(var(--nav,0px) + 14px);max-height:calc(100vh - var(--nav,0px) - 28px);overflow-y:auto;
+      background:var(--bg);border-radius:14px;padding:14px}
+    .md.clip{max-height:none;-webkit-mask-image:none;mask-image:none}
+  }
+  /* 放大看：盖在本页上，不开新标签页 */
+  #view{border:0;padding:0;margin:0;width:100vw;height:100vh;height:100dvh;max-width:none;max-height:none;background:rgba(6,12,10,.97);color:#fff;overflow:hidden}
+  #view::backdrop{background:none}
+  .vbar{position:absolute;inset:0 0 auto 0;height:52px;display:flex;align-items:center;gap:10px;font-size:14px;
+    padding:0 max(16px,env(safe-area-inset-right)) 0 max(16px,env(safe-area-inset-left))}
+  .vbar span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .vbar a,.vbar button,.vside{color:#fff;background:rgba(255,255,255,.16);border:0;border-radius:999px;padding:6px 14px;font-size:14px;line-height:1.5;text-decoration:none;white-space:nowrap}
+  #stage{position:absolute;inset:52px 0 0 0;display:flex;overflow:auto;overscroll-behavior:contain}
+  #stage>*{margin:auto;max-width:100%;max-height:100%}
+  #stage>img{cursor:zoom-in}
+  #stage.big>img{max-width:none;max-height:none;cursor:zoom-out}
+  .vside{position:absolute;top:50%;transform:translateY(-50%);width:44px;height:44px;padding:0;font-size:22px;line-height:44px}
+  #vprev{left:12px}#vnext{right:12px}
 </style>
 </head>
 <body>
@@ -101,6 +135,12 @@
 </header>
 <nav><div class="chips" id="chips"></div></nav>
 <main id="main"></main>
+<dialog id="view" aria-label="放大看">
+  <div class="vbar"><span id="vname"></span><a id="vraw" target="_blank" rel="noopener">新标签页打开</a><button id="vclose" type="button" autofocus>关闭</button></div>
+  <div id="stage"></div>
+  <button class="vside" id="vprev" type="button" aria-label="上一个">‹</button>
+  <button class="vside" id="vnext" type="button" aria-label="下一个">›</button>
+</dialog>
 <div id="toast" role="status"></div>
 <script>
 'use strict';
@@ -156,21 +196,60 @@ async function api(path, opt) {
   return d;
 }
 
+// —— 放大看：点图盖在本页上，不开新标签页。←/→ 翻这件事的上一个下一个，Esc 关（dialog 自带） ——
+const view = $('view');
+let seen = { list: [], i: 0 };
+// 附件叫什么：有原来的文件名就用它（leader 起的名字比 f2.png 好认），没有就用编号名
+const label = (f) => f.path ? f.path.slice(f.path.lastIndexOf('/') + 1).replace(/\.[^.]+$/, '') : f.name;
+function show(list, i) {
+  seen = { list, i: (i + list.length) % list.length };
+  const f = list[seen.i], stage = $('stage');
+  stage.classList.remove('big');
+  stage.replaceChildren((f.type || '').startsWith('video/')
+    ? h('video', { src: f.url, controls: true, autoplay: true, playsinline: true })
+    : h('img', { src: f.url, alt: f.name, onclick: () => stage.classList.toggle('big') }));   // 再点一下看原始大小
+  $('vname').textContent = (list.length > 1 ? (seen.i + 1) + ' / ' + list.length + '　' : '') + label(f);
+  $('vraw').href = f.url;
+  $('vprev').hidden = $('vnext').hidden = list.length < 2;
+  if (!view.open) view.showModal();
+}
+$('vprev').addEventListener('click', () => show(seen.list, seen.i - 1));
+$('vnext').addEventListener('click', () => show(seen.list, seen.i + 1));
+$('vclose').addEventListener('click', () => view.close());
+$('stage').addEventListener('click', (e) => { if (e.target === e.currentTarget) view.close(); });   // 点图外面的黑处也关
+view.addEventListener('keydown', (e) => {
+  if (seen.list.length < 2 || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return;
+  e.preventDefault();
+  show(seen.list, seen.i + (e.key === 'ArrowLeft' ? -1 : 1));
+});
+view.addEventListener('close', () => $('stage').replaceChildren());   // 关掉时把正放的视频也停了
+
 // —— 背景文字：只认最常用的几种 Markdown 写法 ——
 const link = (href, text) => h('a', { href, target: '_blank', rel: 'noopener noreferrer' }, text);
-function media(f, alt) {
+// pics：这件事里能放大看的图和视频，按页面上的顺序攒着，放大后左右翻的就是它
+// 图、视频知道自己多大了：记一笔「下完了」；摆在附件格子里又是横着的，让它自己占一行
+const sized = (e) => {
+  const n = e.target, fig = n.closest('.shots figure');
+  n.classList.add('ok');
+  if (fig && (n.naturalWidth || n.videoWidth) > (n.naturalHeight || n.videoHeight) * 1.3) fig.classList.add('wide');
+};
+function media(f, alt, pics) {
   const type = f.type || '';
-  if (type.startsWith('image/')) return h('a', { href: f.url, target: '_blank', rel: 'noopener' }, h('img', { loading: 'lazy', src: f.preview || f.url, alt: alt || f.name, onload: (e) => e.target.classList.add('ok') }));
-  if (type.startsWith('video/')) return h('video', { src: f.url, controls: true, preload: 'metadata', playsinline: true });
+  if (type.startsWith('image/')) {
+    const i = pics.push(f) - 1;   // 外面这层链接留着：想在新标签页开的，中键、右键照旧
+    return h('a', { class: 'zoom', href: f.url, target: '_blank', rel: 'noopener', onclick: (e) => { e.preventDefault(); show(pics, i); } },
+      h('img', { loading: 'lazy', src: f.preview || f.url, alt: alt || f.name, onload: sized }));
+  }
+  if (type.startsWith('video/')) { pics.push(f); return h('video', { src: f.url, controls: true, preload: 'metadata', playsinline: true, onloadedmetadata: sized }); }
   return link(f.url, alt || f.name);
 }
-function inline(text, files) {
+function inline(text, files, pics) {
   const out = [];
   const re = /!\[([^\]]*)\]\(([^)\s]+)\)|\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)|\*\*([^*]+)\*\*|`([^`]+)`|(https?:\/\/[^\s<>）)，。]+)/g;
   let last = 0, m;
   while ((m = re.exec(text))) {
     if (m.index > last) out.push(text.slice(last, m.index));
-    if (m[2] !== undefined) out.push(files[m[2]] ? media(files[m[2]], m[1]) : (m[1] || m[2]));
+    if (m[2] !== undefined) out.push(files[m[2]] ? media(files[m[2]], m[1], pics) : (m[1] || m[2]));
     else if (m[4]) out.push(link(m[4], m[3]));
     else if (m[5]) out.push(h('b', null, m[5]));
     else if (m[6]) out.push(h('code', null, m[6]));
@@ -180,26 +259,26 @@ function inline(text, files) {
   if (last < text.length) out.push(text.slice(last));
   return out;
 }
-function md(text, files) {
+function md(text, files, pics) {
   const box = h('div', { class: 'md' });
   let list = null, table = null, para = [];
   const flush = () => {
-    if (para.length) box.append(h('p', null, para.map((l, i) => [i ? h('br') : null, inline(l, files)])));
+    if (para.length) box.append(h('p', null, para.map((l, i) => [i ? h('br') : null, inline(l, files, pics)])));
     para = []; list = table = null;
   };
   for (const raw of String(text || '').split('\n')) {
     const line = raw.trimEnd();
     let m;
     if (!line.trim()) flush();
-    else if ((m = line.match(/^#{1,6}\s+(.*)$/))) { flush(); box.append(h('h4', null, inline(m[1], files))); }
+    else if ((m = line.match(/^#{1,6}\s+(.*)$/))) { flush(); box.append(h('h4', null, inline(m[1], files, pics))); }
     else if ((m = line.match(/^\s*[-*•]\s+(.*)$/))) {
       if (!list) { flush(); list = h('ul'); box.append(list); }
-      list.append(h('li', null, inline(m[1], files)));
+      list.append(h('li', null, inline(m[1], files, pics)));
     } else if (/^\s*\|.*\|\s*$/.test(line)) {
       if (/^[\s|:-]+$/.test(line)) continue;   // 表格的分隔线
       if (!table) { flush(); table = h('table'); box.append(h('div', { class: 'scroll' }, table)); }
       const cell = table.rows.length ? 'td' : 'th';
-      table.append(h('tr', null, line.trim().slice(1, -1).split('|').map((c) => h(cell, null, inline(c.trim(), files)))));
+      table.append(h('tr', null, line.trim().slice(1, -1).split('|').map((c) => h(cell, null, inline(c.trim(), files, pics)))));
     } else { if (list || table) flush(); para.push(line); }
   }
   flush();
@@ -211,13 +290,15 @@ function card(it) {
   const d = it.doc;
   const files = Object.fromEntries((d.files || []).map((f) => [f.name, f]));
   const dr = drafts[it.id] || { choice: it.answer ? it.answer.choice : null, note: it.answer ? it.answer.note : '' };
-  const el = h('article', { class: 'card', id: 'c-' + it.id });
-  const redraw = () => el.replaceWith(card(it));
+  const el = h('article', { class: 'card ask', id: 'c-' + it.id });
   const ready = () => dr.choice != null || dr.note.trim();
 
-  const body = md(d.context, files);
+  const pics = [];
+  const body = md(d.context, files, pics);
   const used = new Set([...body.querySelectorAll('img,video,a')].map((n) => n.getAttribute('src') || n.getAttribute('href')));
   const rest = (d.files || []).filter((f) => !used.has(f.url));
+  const shots = rest.filter((f) => /^(image|video)\//.test(f.type || ''));   // 图和视频直接摆出来；别的（网页、表格）还是链接
+  const other = rest.filter((f) => !shots.includes(f));
   const more = h('button', { class: 'more', type: 'button', hidden: true, onclick: () => { body.classList.remove('clip'); more.hidden = true; } }, '展开全文');
   body.classList.add('clip');
   requestAnimationFrame(() => { if (body.scrollHeight > body.clientHeight + 4) more.hidden = false; else body.classList.remove('clip'); body.classList.add('ph'); });
@@ -227,25 +308,36 @@ function card(it) {
     oninput: () => { dr.note = note.value; drafts[it.id] = dr; go.disabled = !ready(); note.style.height = 'auto'; note.style.height = note.scrollHeight + 2 + 'px'; } });
   note.value = dr.note;
 
+  // 点选项只改高亮，不重画整件事：重画会把展开的正文折回去、把正放的视频打断
+  const all = optionsOf(d);
+  const opts = all.map((o) => h('button', { class: 'opt', type: 'button', onclick: () => { dr.choice = dr.choice === o.key ? null : o.key; drafts[it.id] = dr; mark(); } },
+    h('span', { class: 'k' }, o.key),
+    h('span', { class: 'l' }, o.label && o.label !== o.key ? o.label : '', d.recommend === o.key ? h('span', { class: 'rec' }, '推荐') : null),
+    o.desc ? h('span', { class: 'd' }, o.desc) : null,
+    d.recommend === o.key && d.why ? h('span', { class: 'w' }, '推荐理由：' + d.why) : null,
+  ));
+  const mark = () => {
+    opts.forEach((b, i) => { const on = dr.choice === all[i].key; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); });
+    go.disabled = !ready();
+  };
+  mark();
+
   add(el,
-    h('div', { class: 'meta' }, h('span', { class: 'id' }, it.id), h('span', null, d.dept || d.pid || ''), d.who && d.who !== 'leader' ? h('span', null, d.who) : null, h('span', null, when(d.created))),
-    h('h3', null, d.title),
-    d.waiting ? h('p', { class: 'cost' }, '不定会耽误：' + d.waiting) : null,
-    d.context ? body : null,
-    d.context ? more : null,
-    rest.length ? h('div', { class: 'files' }, rest.map((f) => link(f.url, '附件 ' + f.name))) : null,
-    h('div', { class: 'opts', role: 'group', 'aria-label': '选项' }, optionsOf(d).map((o) => h('button', {
-      class: 'opt' + (dr.choice === o.key ? ' on' : ''), type: 'button', 'aria-pressed': String(dr.choice === o.key),
-      onclick: () => { dr.choice = dr.choice === o.key ? null : o.key; drafts[it.id] = dr; redraw(); },
-    },
-      h('span', { class: 'k' }, o.key),
-      h('span', { class: 'l' }, o.label && o.label !== o.key ? o.label : '', d.recommend === o.key ? h('span', { class: 'rec' }, '推荐') : null),
-      o.desc ? h('span', { class: 'd' }, o.desc) : null,
-      d.recommend === o.key && d.why ? h('span', { class: 'w' }, '推荐理由：' + d.why) : null,
-    ))),
-    note,
-    h('div', { class: 'act' }, go,
-      it.answer ? h('button', { class: 'ghost', type: 'button', onclick: () => { delete drafts[it.id]; delete editing[it.id]; render(); } }, '不改了') : h('span', { class: 'hint' }, '不选、只写一句也行。提交后还能改')),
+    h('div', { class: 'info' },
+      h('div', { class: 'meta' }, h('span', { class: 'id' }, it.id), h('span', null, d.dept || d.pid || ''), d.who && d.who !== 'leader' ? h('span', null, d.who) : null, h('span', null, when(d.created))),
+      h('h3', null, d.title),
+      d.waiting ? h('p', { class: 'cost' }, '不定会耽误：' + d.waiting) : null,
+      d.context ? body : null,
+      d.context ? more : null,
+      shots.length ? h('div', { class: 'shots' + (shots.length === 1 ? ' one' : '') }, shots.map((f) => h('figure', null, media(f, f.name, pics), h('figcaption', null, '附件 ' + (d.files.indexOf(f) + 1) + '　' + label(f))))) : null,
+      other.length ? h('div', { class: 'files' }, other.map((f) => link(f.url, '附件 ' + f.name))) : null,
+    ),
+    h('div', { class: 'pick' },
+      h('div', { class: 'opts', role: 'group', 'aria-label': '选项' }, opts),
+      note,
+      h('div', { class: 'act' }, go,
+        it.answer ? h('button', { class: 'ghost', type: 'button', onclick: () => { delete drafts[it.id]; delete editing[it.id]; render(); } }, '不改了') : h('span', { class: 'hint' }, '不选、只写一句也行。提交后还能改')),
+    ),
   );
   return el;
 }
@@ -308,7 +400,8 @@ function render() {
     add(main, h('h2', null, name, h('span', null, mine.length)), mine.map(card));
   }
   const shown = done.filter((it) => !dept || (it.doc.dept || '其他') === dept).slice(0, 60);
-  if (shown.length) add(main, h('h2', null, '已经回过的', h('span', null, shown.length)), shown.map(doneRow));
+  if (shown.length) add(main, h('h2', null, '已经回过的', h('span', null, shown.length)), h('div', { class: 'dones' }, shown.map(doneRow)));
+  document.documentElement.style.setProperty('--nav', $('chips').parentElement.offsetHeight + 'px');   // 没显示时是 0
 }
 
 // 他那边取一次清单要三四秒：晚到的旧结果不许盖掉新的。每次取数、每次提交成功都让 seq 加一，回来时对不上号的结果直接扔掉

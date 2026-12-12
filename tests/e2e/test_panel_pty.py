@@ -321,7 +321,7 @@ class TestPanelPty(unittest.TestCase):
         self.assertTrue(poll(lambda: self.pane('app-2', '')['is_focused'], 3))
         n = len(self.claude_calls())
         self.term.write(b'\r')
-        want = [['--bg', '--name', 'App 开发部-文案', '--model', 'sonnet', '--effort', 'high'], ['attach', 'ab12cd34']]
+        want = [['--bg', '--name', 'App 开发部-文案', '--model', 'sonnet', '--effort', 'high', '--remote-control=App 开发部-文案'], ['attach', 'ab12cd34']]   # 员工也连手机（12-04）
         self.assertTrue(poll(lambda: self.started_since(n) == want, 10), self.started_since(n))
         p = roster.by_id(roster.load(), 'app-2')
         self.assertEqual((p['sid'], p['session']), (NEW_SID, 'App 开发部-文案'))

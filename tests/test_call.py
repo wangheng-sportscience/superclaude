@@ -52,7 +52,8 @@ class TestCall(Case):
         self.assertEqual(argv[:7], ['--bg', '--name', 'App 开发部-文案', '--model', 'sonnet', '--effort', 'high'])
         p = roster.find(roster.load(), 'App 开发部', '文案')
         self.assertEqual((p['id'], p['sid'], p['session']), ('app-2', NEWSID, 'App 开发部-文案'))
-        text = argv[7]
+        self.assertEqual(argv[7], '--remote-control=App 开发部-文案')   # 员工也连手机（12-04 老板定）
+        text = argv[8]
         self.assertTrue(text.startswith('写三条标题\n\n——公司的规矩——'))
         for must in ('「App 开发部 · leader」派给你的', '「App 开发部 · 文案」', str(paths.post_file('app-2')), str(paths.reports_dir('app-2')),
                      '做完了 / 等回答 / 等验收 / 卡住了', 'superclaude find app', '发一条', '不要直接去问老板', '超过十分钟的活不要派给子代理'):
@@ -87,6 +88,55 @@ class TestCall(Case):
         self.assertEqual(code, 3); self.assertEqual(self.bg_calls(), [])
         self.assertIn('会话「示例App-iOS 开发」', msg); self.assertIn('——公司的规矩——', msg); self.assertNotIn('修一个崩溃\n\n', msg)
         self.assertNotIn('expect_at', roster.by_id(roster.load(), 'app-ios'))     # 没派出不记
+
+    def test_online_says_not_sent_on_first_and_last_line(self):
+        # 12-13 00:2x App leader 接了 `| tail`，开头那句「要改发跨会话消息」被截掉，以为派出去了
+        code, msg = call.call('iOS', '修一个崩溃')
+        lines = msg.strip().splitlines()
+        self.assertEqual(code, 3)
+        self.assertTrue(lines[0].startswith('没派出去'), lines[0])
+        self.assertIn('没派出去', lines[-1]); self.assertIn('示例App-iOS 开发', lines[-1])
+
+    def test_online_records_hand_delivery_but_not_expect(self):
+        # 记下「要 leader 亲手送」的这单，巡查好核对方收没收到；不记 expect_at，免得任务栏把没送到的显示成「没交汇报」
+        t0 = time.time(); code, msg = call.call('iOS', '修一个崩溃')
+        p = roster.by_id(roster.load(), 'app-ios')
+        self.assertEqual(code, 3); self.assertNotIn('expect_at', p)
+        self.assertIn(p['hand_report'], msg); self.assertEqual(os.path.dirname(p['hand_report']), str(paths.reports_dir('app-ios')))
+        self.assertTrue(t0 <= p['hand_at'] <= time.time())
+
+    def test_successful_dispatch_clears_hand_delivery(self):
+        roster.update(lambda d: roster.by_id(d, 'app-3d').update(hand_report='/x/r.md', hand_at=1.0))
+        self.transcript(OLD3D, 1000)
+        code, msg = call.call('美术', '接着量')
+        p = roster.by_id(roster.load(), 'app-3d')
+        self.assertEqual(code, 0, msg); self.assertNotIn('hand_report', p); self.assertNotIn('hand_at', p)
+
+    def hand(self, pid, sid, ago, said=None, wrote=False):
+        report = str(paths.reports_dir(pid) / '20261213-003252.md')
+        roster.update(lambda d: roster.by_id(d, pid).update(hand_report=report, hand_at=time.time() - ago))
+        if said is not None:
+            d = paths.projects_dir() / '-Users-x'; d.mkdir(parents=True, exist_ok=True)
+            (d / (sid + '.jsonl')).write_text(json.dumps({'type': 'user', 'message': {'content': said}}, ensure_ascii=False) + '\n', encoding='utf-8')
+        if wrote:
+            paths.reports_dir(pid).mkdir(parents=True, exist_ok=True); open(report, 'w').write('做完了\n')
+        return report
+
+    def test_undelivered_lists_hand_delivery_missing_from_callee_transcript(self):
+        sid = roster.by_id(roster.load(), 'app-ios')['sid']
+        self.hand('app-ios', sid, 15 * 60, said='别的事')
+        got = call.undelivered(roster.load())
+        self.assertEqual([(p['id'], m) for p, m in got], [('app-ios', 15)])
+
+    def test_undelivered_skips_received_written_too_new_or_too_old(self):
+        sid = roster.by_id(roster.load(), 'app-ios')['sid']
+        for case in (dict(ago=15 * 60, said='任务…汇报写进 {r} 。'), dict(ago=15 * 60, said='别的', wrote=True),
+                     dict(ago=3 * 60, said='别的'), dict(ago=30 * 3600, said='别的')):
+            r = str(paths.reports_dir('app-ios') / '20261213-003252.md')
+            if 'said' in case: case['said'] = case['said'].format(r=r)
+            self.hand('app-ios', sid, **case)
+            self.assertEqual(call.undelivered(roster.load()), [], case)
+            if os.path.exists(r): os.unlink(r)
 
     def test_wake_short_session(self):
         self.transcript(OLD3D, 150000)
@@ -578,7 +628,8 @@ class TestCall(Case):
         self.assertIn('--remote-control=ToB 业务部-leader', argv)
         text = argv[-1]
         self.assertTrue(text.startswith('开张：先读岗位文件。'))
-        self.assertIn('要老板拍板的事写进汇报的「## 要老板定」小节', text)
+        self.assertIn('要老板拍板的事用 `superclaude ask tob <事项.json>` 上报', text)   # 和开工卡说的是同一个办法
+        self.assertNotIn('## 要老板定', text)
         self.assertNotIn('不要直接去问老板', text); self.assertNotIn('先写进汇报问 leader', text)
         self.assertEqual(roster.by_id(roster.load(), 'tob')['sid'], NEWSID)
 
@@ -589,7 +640,7 @@ class TestCall(Case):
         f = paths.starting_file('App 开发部-文案')
         self.fake('expect_marker', str(f))
         self.assertEqual(call.open_bg('app-2'), 'ab12cd34')
-        self.assertEqual(self.bg_calls(), [['--bg', '--name', 'App 开发部-文案', '--model', 'sonnet', '--effort', 'high']])   # 不带任务
+        self.assertEqual(self.bg_calls(), [['--bg', '--name', 'App 开发部-文案', '--model', 'sonnet', '--effort', 'high', '--remote-control=App 开发部-文案']])   # 不带任务；员工也连手机
         self.assertEqual((self.fakedir / 'marker_seen').read_text(), '1')   # 起之前写好：开工卡靠名字认人
         self.assertEqual(json.loads(f.read_text(encoding='utf-8'))['pid'], 'app-2')
         p = roster.by_id(roster.load(), 'app-2')
@@ -778,12 +829,12 @@ class TestReconnect(Case):
                 self.assertIn('跳过：这是运行命令的会话自己', result.stdout)
         self.assertEqual(self.action_calls(), [])
 
-    def test_reconnect_without_ids_visits_every_console_and_leader(self):
+    def test_reconnect_without_ids_visits_every_console_leader_and_staff(self):
         loader = importlib.machinery.SourceFileLoader('superclaude_reconnect', str(paths.repo() / 'bin' / 'superclaude'))
         spec = importlib.util.spec_from_loader(loader.name, loader)
         sc = importlib.util.module_from_spec(spec)
         loader.exec_module(sc)
-        expected = [p['id'] for p in roster.people(roster.load()) if p.get('role') in ('console', 'leader')]
+        expected = [p['id'] for p in roster.people(roster.load()) if p.get('role') in ('console', 'leader', 'staff')]
         with mock.patch.object(sc.call, 'restart_idle', return_value=('skip', '在忙')) as restart, \
                 mock.patch('builtins.print') as pr:
             code = sc.reconnect_cmd([])

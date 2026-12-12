@@ -80,8 +80,9 @@ class TestHandoff(Case):
         argv = self.bg()[-1]
         self.assertIn(argv[2], names)
         self.assertEqual(argv[3:7], ['--model', 'sonnet', '--effort', 'high'])
-        text = argv[7]
-        self.assertEqual(len(argv), 8)   # 员工不带 --remote-control
+        self.assertEqual(argv[7], '--remote-control=' + argv[2])   # 员工也连手机（12-04 老板定）
+        text = argv[8]
+        self.assertEqual(len(argv), 9)
         self.assertIn('你接替会话「示例App-美术」做「App 开发部 · 美术」', text)
         self.assertIn('再读 %s 下最近三份汇报。别的文件用到再读，不要一开始就通读。' % paths.reports_dir('app-3d'), text)
         self.assertNotIn('你是 leader', text)
@@ -140,6 +141,24 @@ class TestHandoff(Case):
         code, msg = handoff.run(None)
         self.assertEqual(code, 0, msg)
         self.assertEqual(roster.by_id(roster.load(), 'app')['sid'], NEWSID)
+
+    def _unknown_status_leader(self, quiet_for):
+        """12-12：Claude Code 自动升级把 leader 的进程换掉后，status 一直为空、state 停在 working。"""
+        os.environ['CLAUDE_CODE_SESSION_ID'] = CONSOLE
+        self.fake('agents.json', json.dumps([
+            {"kind": "background", "state": "working", "sessionId": LEADER, "name": "示例App", "pid": 101}, NEWROW]))
+        self.transcript(LEADER, quiet_for)
+
+    def test_allows_other_with_unknown_status_and_long_silence(self):
+        # 一个多小时没动静、员工的消息也送不进去，却被当成在忙换不了班
+        self._unknown_status_leader(3600)
+        code, msg = handoff.run('App 开发部/leader')
+        self.assertEqual(code, 0, msg)
+        self.assertEqual(roster.by_id(roster.load(), 'app')['sid'], NEWSID)
+
+    def test_refuses_other_with_unknown_status_but_recent_activity(self):
+        self._unknown_status_leader(60)   # 刚起来、状态还没报上来的：照旧当在忙
+        self.assertRefused(*handoff.run('App 开发部/leader'), '它在忙，等它空闲再换')
 
     def test_handoff_refuses_when_lock_held(self):
         lock = call._take_lock('App 开发部', 'leader')

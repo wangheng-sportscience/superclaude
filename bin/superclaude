@@ -26,7 +26,7 @@ USAGE = ('用法：\n'
          '  superclaude 拍板 [--copy|--url]      打开拍板页、复制手机登录链接或只看地址（别名：paiban）\n'
          '  superclaude 找 <编号>     查某个人现在的会话\n'
          '  superclaude 续接 [--list]    把卡在额度上的后台会话叫起来接着干（--list 只看不叫）\n'
-         '  superclaude 重连 [编号…]    重连空闲的总裁办公室和 leader 会话（别名 reconnect）\n'
+         '  superclaude 重连 [编号…]    重连空闲的总裁办公室、leader 和员工会话（别名 reconnect）\n'
          '  superclaude 换班 [编号或名字或部门/名字]  换一个新会话接手，不写就是给自己换\n'
          '  superclaude 自检 [--quiet]  查外部依赖（claude、zellij、钩子、额度、花名册）有没有变\n'
          '  superclaude 收工 <编号或名字或部门/名字>  验收完的员工下掉：不再显示在任务栏，岗位文件和汇报留着')

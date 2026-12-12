@@ -106,7 +106,9 @@ def bottom_notice(state) -> str:
     info = org.cached()
     switched = info.get('switched_at')
     if type(switched) in (int, float) and 0 <= time.time() - switched < 600:
-        return '已切到 %s · 卡住的会自动接上' % org.label(info, 12)   # 任务栏窄，只放得下这一句；别的注意事项在手册
+        # 任务栏窄，只放得下一句。12-12 换成最要他动手的那件：扩展按组织匹配，不重登就报 not connected；
+        # 卡住的会话自动接上不用他管，写在 README
+        return '已切到 %s · 浏览器扩展要重登' % org.label(info, 12)
     return ''
 
 

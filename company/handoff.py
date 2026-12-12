@@ -7,6 +7,7 @@ from typing import Optional
 from . import call, card, ext, moved, paths, posts, roster, status
 
 POST_FRESH = 7200   # 岗位文件比会话最后一次动静早不超过这么多秒才算最新
+QUIET_OK = 1800     # 状态报不上来（status 为空）的会话，这么多秒没动静就不算在忙
 
 BRIEF = (
     '这是一次换班：你接替会话「{old}」做「{title}」。旧会话还留着，但已经不在岗位上。\n'
@@ -84,7 +85,10 @@ def _handoff(p, snap, me) -> tuple:
     if min(now, status.last_active(sid) or now) - mtime > POST_FRESH:
         return 1, '没有换班：岗位文件 %s 已经 %d 分钟没改过了。%s' % (post, (now - mtime) // 60, _POST_HINT)
     s = snap['by_sid'].get(sid) or {}
-    if s.get('busy') and me != sid:
+    # 12-12：Claude Code 自动升级把 App leader 的进程换掉后，status 一直为空、state 停在 working，一个多小时没动静、
+    # 员工的消息也送不进去，却被当成在忙换不了班。status 为空时「在忙」只是猜的：这么久没动静就不算
+    quiet = s.get('nostatus') and now - (status.last_active(sid) or now) > QUIET_OK
+    if s.get('busy') and not quiet and me != sid:
         return 1, '「%s」没有换：它在忙，等它空闲再换。' % title
 
     old = s.get('name') or p.get('session') or sid[:8]

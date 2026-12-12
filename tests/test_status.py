@@ -103,6 +103,18 @@ class TestStatus(Case):
         self.assertEqual(status.of(dict(sent(late), sid='bbbb2222-0000-4000-8000-000000000002'), s, None), ('busy', '在忙'))   # 在忙压过它
         self.assertEqual(status.REPORT_GRACE, 60)
 
+    def test_working_without_process_is_not_busy(self):
+        # 12-04 App leader：进程早没了，claude agents 还写着 state=working，被当成在忙，拍板回话两个钟头没送
+        rows = [{'kind': 'background', 'state': 'working', 'id': 'dddd4444', 'sessionId': 'dddd4444-0000-4000-8000-000000000004', 'name': 'x'},
+                {'kind': 'background', 'state': 'working', 'id': 'eeee5555', 'sessionId': 'eeee5555-0000-4000-8000-000000000005', 'name': 'y', 'pid': 9}]
+        by = status._parse(rows)['by_sid']
+        self.assertEqual([by[r['sessionId']]['busy'] for r in rows], [False, True])
+
+    def test_idle_process_with_stale_working_state_is_not_busy(self):
+        # 12-11 数据组 leader：进程在、status=idle，state 还停在 working，被当成在忙，拍板回话（food-8）一直不送。行是当时 claude agents --json 的原样
+        rows = [{'pid': 50456, 'id': '1b48d3d3', 'kind': 'background', 'sessionId': '1b48d3d3-3f99-45e9-bbad-80f491e58807', 'name': '数据专项组-leader-1209-0749', 'status': 'idle', 'state': 'working'}]
+        self.assertFalse(status._parse(rows)['by_sid'][rows[0]['sessionId']]['busy'])
+
     def test_report_grace_can_be_shortened_by_env(self):
         # 只给试验脚本用：COMPANY_REPORT_GRACE 把宽限期调短；写坏了照默认 60 秒
         self.addCleanup(os.environ.pop, 'COMPANY_REPORT_GRACE', None)
@@ -146,6 +158,48 @@ class TestStatus(Case):
         self.assertEqual(status.of(self.person('app-3d'), s, None), ('off', '没开'))
         rep = {'state': '等验收', 'ok': True, 'body': '', 'mtime': 0, 'path': None}
         self.assertEqual(status.of(self.person('app-ios'), s, rep), ('wait', '等验收'))   # 等他的事不加提示
+
+    def test_connection_error_shows_red_without_the_quota_alert(self):
+        # 12-07：断网后会话停在连接报错上；标红写明原因，但顶上那条「额度用完 · 去换模型」不能把它算进去
+        sid = 'aaaa1111-0000-4000-8000-000000000001'                    # 状态是 blocked
+        d = paths.projects_dir() / '-Users-someone'; d.mkdir(parents=True, exist_ok=True)
+        (d / (sid + '.jsonl')).write_text(json.dumps({
+            'type': 'assistant', 'isApiErrorMessage': True, 'error': 'server_error', 'uuid': 'n1',
+            'timestamp': '2026-12-06T22:25:00.288Z', 'message': {'model': '<synthetic>', 'content': [{'type': 'text',
+            'text': 'API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)'}]}}) + '\n', encoding='utf-8')
+        s = status.snapshot()
+        p = dict(self.person('app-3d'), sid=sid)
+        self.assertEqual(status.of(p, s, None), ('quota', '连不上模型'))
+        rows = render.build_rows([p], s, {})
+        self.assertNotIn('alert', [r['kind'] for r in rows])
+
+    def test_quota_limit_shows_red_instead_of_waiting(self):
+        # 12-04：某部门 leader 卡在 Fable 额度上，任务栏却写「等回话」，他以为在等他
+        sid = 'aaaa1111-0000-4000-8000-000000000001'                    # 状态是 blocked
+        d = paths.projects_dir() / '-Users-someone'; d.mkdir(parents=True, exist_ok=True)
+        f = d / (sid + '.jsonl')
+        def write(*recs):
+            f.write_text(''.join(json.dumps(r) + '\n' for r in recs), encoding='utf-8')
+        hard = {'type': 'assistant', 'isApiErrorMessage': True, 'error': 'rate_limit', 'uuid': 'h1',
+                'timestamp': '2026-12-04T14:43:41.000Z', 'message': {'content': [{'type': 'text',
+                'text': "You've hit your Fable limit · resets 8am (Asia/Shanghai). Run /usage-credits to continue or switch models with /model."}]}}
+        write({'type': 'user', 'uuid': 'u1', 'timestamp': '2026-12-04T14:43:34.000Z', 'message': {'content': '拍板页回话'}}, hard)
+        s = status.snapshot()
+        p = dict(self.person('app-3d'), sid=sid)
+        cat, text = status.of(p, s, None)
+        self.assertEqual(cat, 'quota')
+        self.assertTrue(text.startswith('Fable 用完 '), text)
+        self.assertEqual(status.of(dict(p, sid='bbbb2222-0000-4000-8000-000000000002'), s, None), ('busy', '在忙'))   # 在忙压过它
+        write(hard, {'type': 'user', 'uuid': 'u2', 'timestamp': '2026-12-04T14:50:00.000Z', 'message': {'content': '继续'}})
+        self.assertEqual(status.of(p, s, None), ('wait', '等回话'))          # 他说过话：不再算卡着
+        rows = render.build_rows([dict(p, sid=sid)], s, {})
+        self.assertNotIn('alert', [r['kind'] for r in rows])
+        write(hard)
+        rows = render.build_rows([p], s, {})
+        alert = [r for r in rows if r['kind'] == 'alert']
+        self.assertEqual([r['text'] for r in alert], ['1 个额度用完 · 去那页 /model 换模型'])
+        for width in (20, 36):
+            self.assertEqual(render.dw(render.plain(render.render_line(alert[0], width, None, False))), width)
 
     def test_ctx_cached_rereads_only_on_change(self):
         sid = self.person('app-ios')['sid']

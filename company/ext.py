@@ -267,7 +267,7 @@ def _bg(argv, prompt, timeout=60):
     return m.group(1)
 
 
-REMOTE_ROLES = ('console', 'leader')   # 这些岗位的会话启动就连手机远程：推送到得了，老板能在手机上直接回；员工不连
+REMOTE_ROLES = ('console', 'leader', 'staff')   # 这些岗位的会话启动就连手机远程：推送到得了，老板能在手机上直接回（12-04 老板定员工也连）
 
 
 def bg_new(name, prompt=None, model=None, effort=None, remote=False):

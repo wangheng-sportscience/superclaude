@@ -127,14 +127,16 @@ async function putFile(req, env, id, name) {
 async function getFile(req, env, id, name) {
   const { value, metadata } = await env.FILES.getWithMetadata(id + '/' + name, 'arrayBuffer');
   if (!value) return new Response('没有这个附件', { status: 404, headers: { 'content-type': 'text/plain; charset=utf-8' } });
+  const type = (metadata && metadata.type) || 'application/octet-stream';
   const headers = {
-    'content-type': (metadata && metadata.type) || 'application/octet-stream',
+    'content-type': type,
     'cache-control': 'private, max-age=3600',
     'x-content-type-options': 'nosniff',
     'accept-ranges': 'bytes',
-    // 附件可能是 leader 交的 HTML：关进沙盒，脚本能跑但算不上本站，拿不到 Cookie、调不了接口
-    'content-security-policy': 'sandbox allow-scripts',
   };
+  // 附件可能是 leader 交的 HTML：关进沙盒，脚本能跑但算不上本站，拿不到 Cookie、调不了接口。
+  // 视频、音频不关：单独点开时播放器要再取一次文件，关了沙盒这次不带 Cookie，被 401 挡回去放不了；有 nosniff，它们不会被当成网页
+  if (!/^(video|audio)\//.test(type)) headers['content-security-policy'] = 'sandbox allow-scripts';
   // 苹果的浏览器放视频必须要 206
   const m = (req.headers.get('range') || '').match(/^bytes=(\d*)-(\d*)$/);
   if (m && (m[1] || m[2])) {

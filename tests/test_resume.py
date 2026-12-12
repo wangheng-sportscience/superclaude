@@ -32,6 +32,12 @@ def hard(text="You've hit your 5-hour limit · resets 7:20pm (Asia/Shanghai)", u
             'message': {'content': [{'type': 'text', 'text': text}]}}
 
 
+def net(text='API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)', u='n1'):
+    # 12-07 断网那晚对话记录里的真样子：error 是 server_error，model 是 <synthetic>
+    return {'type': 'assistant', 'isApiErrorMessage': True, 'error': 'server_error', 'uuid': u, 'timestamp': T0,
+            'message': {'model': '<synthetic>', 'content': [{'type': 'text', 'text': text}], 'stop_reason': 'stop_sequence'}}
+
+
 def tool_result():
     return {'type': 'user', 'toolUseResult': {'x': 1}, 'message': {'content': [{'type': 'tool_result', 'content': 'ok'}]}}
 
@@ -55,6 +61,38 @@ class LimitEvent(Case):
         self.write([hard()])
         self.assertEqual(resume.limit_event('s1')['kind'], 'hard')
 
+    def test_connection_errors_are_pending(self):
+        # 12-07 06:20–07:40 全机连不上模型接口，会话停在这三种报错上没人叫（原文照抄）
+        for text in ('API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)',
+                     "API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)",
+                     'API Error: Connection lost mid-response. The response above may be incomplete.'):
+            with self.subTest(text):
+                self.write([assistant(), net(text)])
+                e = resume.limit_event('s1')
+                self.assertIsNotNone(e)
+                self.assertEqual((e['kind'], e['uuid'], e['ts'], e['reset']), ('net', 'n1', TS0, None))
+
+    def test_connection_error_followed_by_real_reply_or_human_is_recovered(self):
+        real = {'type': 'assistant', 'message': {'model': 'claude-fable-5-2', 'content': [{'type': 'text', 'text': 'ok'}]}}
+        human = {'type': 'user', 'message': {'role': 'user', 'content': '继续'}}
+        for after in (real, human):
+            with self.subTest(after=after['type']):
+                self.write([net(), after])
+                self.assertIsNone(resume.limit_event('s1'))
+
+    def test_other_server_errors_are_not_pending(self):
+        # 服务端过载、别的网关拒绝：不是这台机器连不上，不归续接管
+        for text in ('API Error: 529 Overloaded', 'API Error: Request rejected (429) · Budget has been exceeded!'):
+            with self.subTest(text):
+                self.write([net(text)])
+                self.assertIsNone(resume.limit_event('s1'))
+
+    def test_label_for_connection_error(self):
+        self.write([net()])
+        event = resume.limit_event('s1')
+        self.assertIsNotNone(event)
+        self.assertEqual(resume.limit_label(event), '连不上模型')
+
     def test_hard_limit_carries_reset_time_from_its_text(self):
         # T0 是上海 18:00。报错里的恢复时刻取到限之后最近的那一个
         for text, stamp, want in (
@@ -68,6 +106,27 @@ class LimitEvent(Case):
                 rec['timestamp'] = stamp
                 self.write([rec])
                 self.assertEqual(resume.limit_event('s1')['reset'], want)
+
+    def test_model_limit_reset_beyond_five_hours_is_kept(self):
+        # 12-04 真报错：上海 17:25 到限「Fable limit · resets 8am」，次日 8 点才恢复；读成 None 会被每分钟叫一次
+        rec = hard("You've hit your Fable limit · resets 8am (Asia/Shanghai)")
+        rec['timestamp'] = '2026-12-04T09:25:59.000Z'
+        self.write([rec])
+        self.assertEqual(resume.limit_event('s1')['reset'], datetime(2026, 12, 5, 0, 0, tzinfo=timezone.utc).timestamp())
+
+    def test_limit_label_names_the_model_and_reset_clock(self):
+        now = datetime(2026, 12, 4, 14, 43, 41, tzinfo=timezone.utc).timestamp()   # 上海 22:43
+        fable = {'kind': 'hard', 'ts': now, 'text': "You've hit your Fable limit · resets 8am (Asia/Shanghai)",
+                 'reset': datetime(2026, 12, 5, 0, 0, tzinfo=timezone.utc).timestamp()}
+        self.addCleanup(time.tzset)   # 退出 patch 之后才恢复本机时区
+        with mock.patch.dict(os.environ, {'TZ': 'Asia/Shanghai'}):
+            time.tzset()
+            self.assertEqual(resume.limit_label(fable, now), 'Fable 用完 08:00')
+            five = dict(fable, text="You've hit your 5-hour limit · resets 11pm (Asia/Shanghai)", reset=now + 1000)
+            self.assertTrue(resume.limit_label(five, now).startswith('额度用完 '))
+            self.assertEqual(resume.limit_label({'kind': 'wrap_up', 'ts': now, 'reset': None}, now), '额度用完')
+            weekly = {'kind': 'hard', 'ts': now, 'text': weekly_text(now + 2 * 86400), 'reset': None}
+            self.assertRegex(resume.limit_label(weekly, now), r'^额度用完 12-06 \d\d:\d\d$')
 
     def test_reset_time_unreadable_or_too_far_is_none(self):
         weekly = weekly_text(time.time() + 2 * 86400)   # 带日期的周额度由 _due 单独认，不放进 event['reset']
@@ -528,6 +587,17 @@ class Run(_WakeCase):
         self.assertEqual(code, 0)
         self.assertEqual(len(self.resume_calls()), 1)
 
+    def test_auto_does_not_wake_the_same_person_again_within_cooldown(self):
+        # 12-04：报错写法认不出时，叫醒的新会话马上又到限，每分钟另起一份新会话
+        self.set_usage(100, time.time() - 1)
+        resume.run('auto')
+        self.assertEqual(len(self.resume_calls()), 1)
+        self.write_transcript([hard("You've hit your 5-hour limit", u='h2')])   # 又一次到限，写法读不出恢复时刻
+        resume.run('auto')
+        self.assertEqual(len(self.resume_calls()), 1)
+        code, _ = resume.run('now')   # 手动续接照叫
+        self.assertEqual(len(self.resume_calls()), 2)
+
     def _hard_resetting_at(self, ts):
         clock = datetime.fromtimestamp(ts, ZoneInfo('Asia/Shanghai')).strftime('%I:%M%p').lstrip('0').lower()
         return hard("You've hit your 5-hour limit · resets %s (Asia/Shanghai)" % clock)
@@ -669,6 +739,137 @@ class Run(_WakeCase):
         self.assertEqual(lines, ['「部门 · 名字」：叫醒了，接着干'])
         self.assertEqual(len(self.resume_calls()), 1)
 
+    def test_auto_wakes_connection_error_once_network_is_back(self):
+        # 12-07：断网一个多小时，恢复后没人自动叫，某部门 leader 和卧推白停到我手动去叫
+        self.write_transcript([net()])
+        with mock.patch.object(resume, 'net_up', return_value=False, create=True):
+            code, _ = resume.run('auto')
+        self.assertEqual(code, 0)
+        self.assert_no_wake()
+        with mock.patch.object(resume, 'net_up', return_value=True, create=True):
+            code, _ = resume.run('auto')
+        self.assertEqual(code, 0)
+        self.assertEqual(self.resume_calls(), [['--resume', self.sid, '--bg', resume.NET_TEXT]])
+
+    def test_auto_rewakes_connection_error_only_after_its_short_cooldown(self):
+        # 网络时通时断时，叫起来两分钟又撞上：5 分钟内不再叫，过了就叫（不等额度那个半小时）
+        self.write_transcript([net()])
+        with mock.patch.object(resume, 'net_up', return_value=True, create=True):
+            resume.run('auto')
+            self.assertEqual(len(self.resume_calls()), 1)
+            self.write_transcript([net(u='n2')])
+            resume.run('auto')
+            self.assertEqual(len(self.resume_calls()), 1)
+            state = resume.load_state(time.time())
+            state['woken']['p1'] = time.time() - resume.NET_COOLDOWN - 1
+            resume.save_state(state)
+            resume.run('auto')
+            self.assertEqual(len(self.resume_calls()), 2)
+
+    def _age_last_wake(self, seconds):
+        state = resume.load_state(time.time())
+        state['woken']['p1'] = time.time() - seconds
+        resume.save_state(state)
+
+    def test_auto_backs_off_when_connection_error_keeps_coming_back(self):
+        # 探测说通了、叫起来却次次又撞上（12-07 那种 IPv4 通、IPv6 一连就被拒）：间隔一次比一次长，不是没完没了每 5 分钟一叫
+        with mock.patch.object(resume, 'net_up', return_value=True):
+            self.write_transcript([net(u='n1')])
+            resume.run('auto')
+            self.assertEqual(len(self.resume_calls()), 1)
+            self.write_transcript([net(u='n2')])
+            self._age_last_wake(resume.NET_COOLDOWN + 1)       # 第一次重叫：等 5 分钟
+            resume.run('auto')
+            self.assertEqual(len(self.resume_calls()), 2)
+            self.write_transcript([net(u='n3')])
+            self._age_last_wake(resume.NET_COOLDOWN + 1)       # 第二次重叫：5 分钟不够
+            resume.run('auto')
+            self.assertEqual(len(self.resume_calls()), 2)
+            self._age_last_wake(2 * resume.NET_COOLDOWN + 1)   # 要等 10 分钟
+            resume.run('auto')
+            self.assertEqual(len(self.resume_calls()), 3)
+
+    def test_backoff_starts_over_after_a_long_quiet_spell(self):
+        with mock.patch.object(resume, 'net_up', return_value=True):
+            for u in ('n1', 'n2', 'n3'):
+                self.write_transcript([net(u=u)])
+                self._age_last_wake(2 * resume.NET_COOLDOWN + 1) if u != 'n1' else None
+                resume.run('auto')
+            self.assertEqual(len(self.resume_calls()), 3)
+            self.write_transcript([net(u='n4')])
+            self._age_last_wake(resume.NET_STREAK_RESET + 1)   # 半天没再断：下一次断网从头算
+            resume.run('auto')
+            self.assertEqual(len(self.resume_calls()), 4)
+            self.write_transcript([net(u='n5')])
+            self._age_last_wake(resume.NET_COOLDOWN + 1)
+            resume.run('auto')
+            self.assertEqual(len(self.resume_calls()), 5)
+
+    def test_auto_wake_that_fails_still_starts_the_cooldown(self):
+        # 叫醒命令报了失败、其实会话已经起来又撞上断网（记录里是新的一条报错）：下一分钟不能马上再叫，否则就是 12-04 那种每分钟一叫
+        self.write_transcript([net(u='n1')])
+        self.fake('bg_out', '输出变了')
+        with mock.patch.object(resume, 'net_up', return_value=True):
+            code, _ = resume.run('auto')
+            self.assertEqual(code, 1)
+            self.assertEqual(len(self.resume_calls()), 1)
+            self.write_transcript([net(u='n2')])
+            resume.run('auto')
+            self.assertEqual(len(self.resume_calls()), 1)
+
+    def test_quota_wake_ends_the_connection_backoff(self):
+        # 中间因为额度被叫起来过：额度提示是接口回的，说明它连上过，翻倍的间隔到此为止，下一次断网从 5 分钟算
+        with mock.patch.object(resume, 'net_up', return_value=True):
+            for u in ('n1', 'n2', 'n3'):
+                self.write_transcript([net(u=u)])
+                self._age_last_wake(2 * resume.NET_COOLDOWN + 1) if u != 'n1' else None
+                resume.run('auto')
+            self.assertEqual(len(self.resume_calls()), 3)
+            self.write_transcript([wrap(u='w2')])
+            self._age_last_wake(resume.WAKE_COOLDOWN + 1)
+            self.set_usage(100, time.time() - 1)
+            resume.run('auto')
+            self.assertEqual(len(self.resume_calls()), 4)
+            self.write_transcript([net(u='n4')])
+            self._age_last_wake(resume.NET_COOLDOWN + 1)
+            resume.run('auto')
+            self.assertEqual(len(self.resume_calls()), 5)
+
+    def test_auto_leaves_attached_page_alone_right_after_a_connection_error(self):
+        self.fake('ps.txt', '/x/claude attach %s\n' % self.job)   # 他打开过的那一页一直接着窗口
+        self.event_ts = time.time() - 60
+        self.write_transcript([net()])
+        with mock.patch.object(resume, 'net_up', return_value=True, create=True):
+            resume.run('auto')
+            self.assert_no_wake()                                  # 刚断：他可能正在那页，自己会重试
+            self.event_ts = time.time() - resume.NET_COOLDOWN - 60
+            self.write_transcript([net()])
+            resume.run('auto')
+            self.assertEqual(len(self.resume_calls()), 1)
+
+    def test_stale_connection_error_is_never_woken(self):
+        # 几天前断在连接报错上、之后没人管的会话：这条规则上线时不能被一起叫起来
+        self.event_ts = time.time() - resume.NET_MAX_AGE - 60
+        self.write_transcript([net()])
+        with mock.patch.object(resume, 'net_up', return_value=True, create=True):
+            resume.run('auto')
+            resume.run('now')
+        self.assert_no_wake()
+
+    def test_quota_events_never_probe_the_network(self):
+        self.set_usage(100, time.time() - 1)
+        with mock.patch.object(resume, 'net_up', side_effect=AssertionError('额度到限不该去探网络'), create=True):
+            resume.run('auto')
+        self.assertEqual(self.resume_calls(), [['--resume', self.sid, '--bg', resume.CONTINUE_TEXT]])
+
+    def test_list_says_connection_error(self):
+        self.write_transcript([net()])
+        code, lines = resume.run('list')
+        self.assertEqual(code, 0)
+        self.assertIn('断线于', '\n'.join(lines))
+        self.assertNotIn('到限于', '\n'.join(lines))
+        self.assert_no_wake()
+
     def test_list_never_wakes(self):
         code, lines = resume.run('list')
         self.assertEqual(code, 0)
@@ -723,9 +924,27 @@ class Run(_WakeCase):
     def test_second_run_while_locked(self):
         with open(str(paths.cache_dir() / 'resume.lock'), 'a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            code, lines = resume.run('now')
-        self.assertEqual(code, 1)
-        self.assertIn('另一个续接正在跑', '\n'.join(lines))
+            for mode in ('now', 'auto'):
+                code, lines = resume.run(mode)
+                self.assertEqual(code, 1)
+                self.assertIn('另一个续接正在跑', '\n'.join(lines))
+        self.assert_no_wake()
+
+    def test_list_while_locked_still_lists_without_writing(self):
+        # 12-01：自动续接正在叫人时 `续接 --list` 只回一句「另一个续接正在跑」，容易被当成「没有卡着的」
+        before = resume._state_file().read_bytes()
+        with open(str(paths.cache_dir() / 'resume.lock'), 'a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            code, lines = resume.run('list')
+            self.assertEqual(code, 0)
+            self.assertIn('名字', lines[0])
+            self.assertIn('另一个续接正在跑', lines[-1])
+            self.assertEqual(resume._state_file().read_bytes(), before)   # 没拿到锁：只看，不写状态
+            self.assertEqual(resume.run('now')[0], 1)   # 看完那把锁还在别人手里
+            resume._state_file().unlink()   # 状态文件读不了时也不替正在跑的那个重建
+            code, lines = resume.run('list')
+            self.assertEqual(code, 0)
+            self.assertFalse(resume._state_file().exists())
         self.assert_no_wake()
 
     def test_log_written(self):

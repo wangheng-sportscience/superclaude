@@ -258,6 +258,25 @@ class TestDecide(Case):
         self.assertFalse(any(r['path'].startswith('/api/files/') for r in self.requests))
         self.assertTrue(any(r['path'] == '/api/items/app-1' for r in self.requests))
 
+    def test_sync_one_attachment_timeout_does_not_block_answers(self):
+        big = self.tmp / 'big.mp4'
+        big.write_bytes(b'v')
+        with mock.patch.object(decide, '_http', side_effect=decide.Unreachable('断网')), self.assertRaises(decide.Unreachable):
+            self.submit(files=[str(big)])
+        done = self.submit()
+        self.answer_online(done, {'choice': 'A', 'note': '原话', 'ts': 100})
+        real = decide._http
+
+        def slow_file(method, path, body=None, headers=None):
+            if path.startswith('/api/files/app-1/'):
+                raise decide.Unreachable('连接拍板页超时')
+            return real(method, path, body, headers)
+
+        with mock.patch.object(decide, '_http', side_effect=slow_file):
+            decide.sync()
+        self.assertFalse(self.local('app', 1)['pushed'])
+        self.assertEqual(self.local('app', 2)['answer']['note'], '原话')
+
     def test_update_and_withdraw_keep_identity_and_created(self):
         item = self.submit(n=164, context='旧背景')
         code, out, _ = self.cli('ask', '--update', 'app-164', self.input_file({'title': '改标题', 'why': '新理由'}))
@@ -331,7 +350,7 @@ class TestDecide(Case):
         ]
         code, out, err = self.cli('answers', 'app')
         self.assertEqual((code, err), (0, ''))
-        self.assertEqual(out, '[app-1] 发不发 1.0.9\n他选了：A（发布）\n他的原话：就按这个办\n回话时间：11-28 09:12\n')
+        self.assertEqual(out, '新回话 1 件：app-1（只看到一部分就跑 superclaude answers app --again 重看）\n[app-1] 发不发 1.0.9\n他选了：A（发布）\n他的原话：就按这个办\n回话时间：11-28 09:12\n')
         self.assertTrue(self.local('app', 1)['delivered'])
         self.assertFalse(self.local('zongkong', 1)['delivered'])
 
@@ -340,7 +359,36 @@ class TestDecide(Case):
         self.answer_online(item, {'choice': None, 'note': '', 'ts': ANSWER_TS})
         code, out, _ = self.cli('回话', 'app')
         self.assertEqual(code, 0)
-        self.assertEqual(out, '[app-1] 发不发 1.0.9\n他没选选项\n回话时间：11-28 09:12\n')
+        self.assertEqual(out, '新回话 1 件：app-1（只看到一部分就跑 superclaude answers app --again 重看）\n[app-1] 发不发 1.0.9\n他没选选项\n回话时间：11-28 09:12\n')
+
+    def test_answers_first_line_counts_and_names_every_item(self):
+        # 12-12：App leader 取回话时接了 | head -4，三件只看到第一件，另两件已被标成送达，他的追问晾了一个多小时
+        first = self.submit()
+        second = self.submit(title='第二件')
+        self.online = [
+            {'id': first['id'], 'doc': first, 'updated': ANSWER_TS, 'answer': {'choice': 'A', 'note': '', 'ts': ANSWER_TS}},
+            {'id': second['id'], 'doc': second, 'updated': ANSWER_TS, 'answer': {'choice': None, 'note': '为啥', 'ts': ANSWER_TS}},
+        ]
+        code, out, _ = self.cli('answers', 'app')
+        self.assertEqual(code, 0)
+        self.assertEqual(out.splitlines()[0], '新回话 2 件：app-1、app-2（只看到一部分就跑 superclaude answers app --again 重看）')
+
+    def test_answers_again_reprints_delivered_within_a_day_and_plain_run_points_to_it(self):
+        recent = self.submit()
+        old = self.submit(title='前天回的')
+        now = ANSWER_TS + 3600
+        self.online = [
+            {'id': recent['id'], 'doc': recent, 'updated': ANSWER_TS, 'answer': {'choice': 'A', 'note': '', 'ts': ANSWER_TS}},
+            {'id': old['id'], 'doc': old, 'updated': ANSWER_TS, 'answer': {'choice': 'A', 'note': '', 'ts': ANSWER_TS - 2 * 86400}},
+        ]
+        self.assertEqual(self.cli('answers', 'app', now=now)[0], 0)
+        code, out, _ = self.cli('answers', 'app', now=now)
+        self.assertIn('没有新回话', out)
+        self.assertIn('24 小时内送达过 1 件：app-1（重看：superclaude answers app --again）', out)
+        code, out, _ = self.cli('answers', 'app', '--again', now=now)
+        self.assertEqual(code, 0)
+        self.assertIn('[app-1] 发不发 1.0.9', out)
+        self.assertNotIn('[app-2]', out)
 
     def test_answers_without_new_lists_open_and_summary_does_not_deliver(self):
         first = self.submit()
@@ -413,7 +461,10 @@ class TestDecide(Case):
             status, body = self.real_http('PUT', '/api/items/app-1', {'title': 'x'})
         self.assertEqual((status, body), (200, b'{"ok":true}'))
         request = urlopen.call_args.args[0]
-        self.assertEqual(urlopen.call_args.kwargs['timeout'], 10)
+        self.assertEqual(urlopen.call_args.kwargs['timeout'], 30)
+        with mock.patch.object(decide.urllib.request, 'urlopen', return_value=response) as urlopen:
+            self.real_http('PUT', '/api/files/app-1/f1.mp4', b'video')
+        self.assertEqual(urlopen.call_args.kwargs['timeout'], 120)   # 附件按总时长算，要给够
         self.assertEqual(request.full_url, 'https://paiban.test/api/items/app-1')
         self.assertEqual(request.get_header('Authorization'), 'Bearer ' + KEY)
         self.assertNotIn('Python', request.get_header('User-agent'))

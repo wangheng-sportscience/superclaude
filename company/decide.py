@@ -63,7 +63,8 @@ def _http(method, path, body=None, headers=None):
     request_headers.update(headers or {})
     try:
         request = urllib.request.Request(paths.paiban_url() + path, data=data, headers=request_headers, method=method)
-        with urllib.request.urlopen(request, timeout=10) as response:
+        # 12-10：原来一律 10 秒，公司网上整表（约 650 KB）和 3 MB 以上的附件常超时；附件发送是按总时长算的
+        with urllib.request.urlopen(request, timeout=120 if isinstance(body, bytes) else 30) as response:
             status = response.status if hasattr(response, 'status') else response.getcode()
             payload = response.read()
     except urllib.error.HTTPError as e:
@@ -374,7 +375,10 @@ def sync():
     """本机没推上去的补推，再把他的新回话取回来。连不上抛 Unreachable；单独一件推不上去不拦别的。"""
     for item, path in _items():
         if not item.get('pushed'):
-            _try_push(item, path)
+            try:
+                _try_push(item, path)
+            except Unreachable:
+                continue   # 一件附件传超时别拦住所有部门取回话：留着 pushed=False 下轮补；真断网下面的拉取照样报错
     remote = _request('GET', '/api/items')
     rows = remote.get('items', []) if isinstance(remote, dict) else []
     if not isinstance(rows, list):
@@ -468,7 +472,10 @@ def deliver(now=None):
                 _push(item, path)
             except (Unreachable, NoKey, InputError):
                 pass   # 本机已经记了送达；网页上的「已收到」下一轮同步补上
-        out.append((person, '送回话 %d 件：%s' % (len(pairs), detail)))
+        if result == 'fail':   # 没送成也记一笔，但别和送到了的写成一样
+            out.append((person, '送回话没送成（%d 件，第 %d 次）：%s' % (len(pairs), max(item['tries'] for item, _ in pairs), detail)))
+        else:
+            out.append((person, '送回话 %d 件：%s' % (len(pairs), detail)))
     return out
 
 
@@ -515,9 +522,10 @@ def _ask(args, now=None):
     return '已上报 %s：%s' % (item['id'], item['title'])
 
 
-def _answers(args):
-    if len(args) > 1:
-        raise InputError('用法：superclaude answers [编号]')
+def _answers(args, now=None):
+    again = args[1:] == ['--again']
+    if len(args) > 1 and not again:
+        raise InputError('用法：superclaude answers [编号] [--again]')
     sync()
     if not args:
         items = [item for item, _ in _items()]
@@ -526,19 +534,31 @@ def _answers(args):
         stuck = sum(not item.get('pushed') for item in items)
         print('%d 件没回，%d 件回了没送达' % (open_count, pending_count) + ('，%d 件没推上拍板页' % stuck if stuck else ''))
         return
-    _person(args[0])
-    items = [item for item, _ in _items(args[0])]
-    pending = [item for item in items if item.get('state') == 'answered' and not item.get('delivered') and item.get('answer')]
+    pid = args[0]
+    _person(pid)
+    now = time.time() if now is None else now
+    items = [item for item, _ in _items(pid)]
+    answered = [item for item in items if item.get('state') == 'answered' and item.get('answer')]
+    # 12-12：App leader 取回话时接了 | head -4，三件只看到第一件，另两件却已标成送达，他的追问晾了一个多小时。
+    # 所以首行先报件数和全部编号；一天内送达过的，平时提一句，--again 能原样重看（不改状态）
+    recent = [item for item in answered if item.get('delivered') and now - _ts(item['answer']) < 86400]
+    pending = [item for item in answered if not item.get('delivered')] + (recent if again else [])
+    ids = lambda group: '、'.join(item['id'] for item in group)
     if not pending:
         print('没有新回话')
+        if recent:
+            print('24 小时内送达过 %d 件：%s（重看：superclaude answers %s --again）' % (len(recent), ids(recent), pid))
         open_items = [item for item in items if item.get('state') == 'open']
         if open_items:
             print('还没回的：')
             for item in open_items:
                 print('• [%s] %s' % (item['id'], item['title']))
         return
+    print('%s %d 件：%s（只看到一部分就跑 superclaude answers %s --again 重看）' % ('24 小时内的回话' if again else '新回话', len(pending), ids(pending), pid))
     print('\n\n'.join('\n'.join(_answer_lines(item)) for item in pending))
     for item in pending:
+        if item.get('delivered'):
+            continue   # --again 重看的：早就送达过，不重写、不重推
         path = _item_path(item['id'])
         item['delivered'], item['pushed'] = True, False
         _write(path, item)
@@ -590,7 +610,7 @@ def main(argv, now=None):
             print(message)
             print('拍板页 ' + paths.paiban_url())
         elif argv[:1] in (['answers'], ['回话']):
-            _answers(argv[1:])
+            _answers(argv[1:], now=now)
         elif not argv or argv[:1] in (['拍板'], ['paiban']):
             _paiban(argv[1:])
         else:
@@ -605,6 +625,6 @@ def main(argv, now=None):
     except Rejected as e:
         print(e)
         return 5
-    except Unreachable:
-        print('没连上拍板页')
+    except Unreachable as e:
+        print('没连上拍板页：%s' % e)
         return 5

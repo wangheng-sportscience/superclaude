@@ -33,7 +33,7 @@ def brief(task, target, caller, back, report_path, post_path) -> str:
         lines.append('3. 运行 `superclaude find %s` 查到「%s」现在的会话，用跨会话消息给它发一条：状态、一句结论、汇报文件的路径。只发一条。'
                      % (caller['id'], roster.title(caller)))
     if target.get('role') == 'leader':   # 被叫的是 leader（比如总裁办公室叫起新部门的 leader）：它直接对老板，不套员工那两条
-        lines.append('要老板拍板的事写进汇报的「## 要老板定」小节，其余照开工卡上 leader 的规矩办。')
+        lines.append('要老板拍板的事用 `superclaude ask %s <事项.json>` 上报（写法见开工卡），不写进汇报；其余照开工卡上 leader 的规矩办。' % target['id'])
     else:
         lines += ['只改这件事需要的文件；要动别的，先写进汇报问 leader。',
                   '不要直接去问老板；需要他拍板的事写进汇报，由 leader 上报。']
@@ -121,8 +121,31 @@ def _record(doc, pid, report, sent, session=None, sid=None):
     if not p:
         raise roster.RosterError('花名册：没有这个编号：%s' % pid)
     p['expect_report'], p['expect_at'] = str(report), sent
+    p.pop('hand_report', None); p.pop('hand_at', None)   # 这回是系统亲自派出的：之前那单「要 leader 亲手送」不用再核
     if session is not None:   # None 是叫醒：还是原来那个会话
         _repoint(doc, pid, session, sid)
+
+
+HAND_CHECK = (10 * 60, 24 * 3600)   # 「要 leader 亲手送」的单子：派出 10 分钟后开始核，超过一天不再提
+
+
+def undelivered(doc, now=None) -> list:
+    """退出码 3 之后该由 leader 用跨会话消息送去的活，对方没收到的：[(人, 过了几分钟)]。
+    收到 = 对方对话记录尾部出现了这次的汇报路径（规矩那段里带着），或者汇报已经写出来了。"""
+    now = time.time() if now is None else now
+    out = []
+    for p in doc.get('people', []):
+        report, at = p.get('hand_report'), p.get('hand_at')
+        if not report or not isinstance(at, (int, float)) or not HAND_CHECK[0] <= now - at <= HAND_CHECK[1]:
+            continue
+        if os.path.exists(report):
+            continue
+        path = p.get('sid') and status._transcript(p['sid'])
+        key = os.path.join(os.path.basename(os.path.dirname(report)), os.path.basename(report)).encode()
+        if path and any(key in line for line in status.reverse_lines(path)):
+            continue
+        out.append((p, int((now - at) // 60)))
+    return out
 
 
 def _repoint(doc, pid, session, sid):
@@ -387,8 +410,14 @@ def _call(spec, task, model=None, wake=False, target=None) -> tuple:
     text = brief(task, p, caller, back, report, post)
 
     if how == 'online':
-        return 3, ('「%s」的窗口正开着（%s）。请直接用跨会话消息把任务发给会话「%s」，并把下面这段原样附在后面：\n\n%s'
-                   % (title, plan['state'], plan['session'], text[text.index(RULES):]))
+        # 12-13 App leader 接了 `| tail`，开头这句被截掉、退出码被吞，以为派出去了：首尾都写「没派出去」，再记一笔让巡查核对方收没收到
+        try:
+            roster.update(lambda d: roster.by_id(d, p['id']).update(hand_report=str(report), hand_at=time.time()))
+        except (roster.RosterError, OSError):
+            pass   # 记不上只是巡查少核一单，不影响 leader 照下面的话去送
+        return 3, ('没派出去：「%s」的窗口正开着（%s）。请直接用跨会话消息把任务发给会话「%s」，并把下面这段原样附在后面：\n\n%s\n\n'
+                   '没派出去：上面这件要你用跨会话消息发给会话「%s」才算派了。'
+                   % (title, plan['state'], plan['session'], text[text.index(RULES):], plan['session']))
 
     session = '%s-%s' % (p['dept'], p['name'])
     use_model = model or p.get('model') or 'sonnet'

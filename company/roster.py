@@ -18,7 +18,7 @@ _SID = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 
 def is_sid(x) -> bool:
     """是不是会话 ID 的样子（花名册校验和认领转到后台的会话共用）。"""
-    return isinstance(x, str) and bool(_SID.match(x))
+    return isinstance(x, str) and bool(_SID.fullmatch(x))   # match 配 $ 会放过末尾多一个换行的
 
 
 class RosterError(Exception):

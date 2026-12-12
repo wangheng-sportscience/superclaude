@@ -1,4 +1,4 @@
-// 真关卡：拍板页在手机宽度下的样子和点选（无头 Chrome）。真连线上，只碰 shiyan-* 的事项，跑完删干净。钥匙只从文件读，不打印。
+// 真关卡：拍板页在手机和电脑宽度下的样子和点选（无头 Chrome）。真连线上，只碰 shiyan-* 的事项，跑完删干净。钥匙只从文件读，不打印。
 // 用法：node tests/gate/real_paiban_page.js [--keep]   截图存到系统临时目录，路径在最后一行。
 // 要 puppeteer-core：环境变量 PUPPETEER_CORE 指到它的目录，默认用本机已有的那份。
 const fs = require('fs');
@@ -39,6 +39,9 @@ const items = {
   check('传图', (await api('PUT', '/api/files/shiyan-161/f1.png', svg, 'image/svg+xml')).ok);
   check('传预览图', (await api('PUT', '/api/files/shiyan-161/f1.preview.jpg', svg, 'image/svg+xml')).ok);
   check('传 HTML 附件', (await api('PUT', '/api/files/shiyan-161/f2.html', '<!doctype html><meta charset="utf-8"><h1>附件页</h1><script>fetch("/api/items").then(r=>document.body.append("接口状态 "+r.status))</script>', 'text/html; charset=utf-8')).ok);
+  // 64x64、两帧的 H.264 小视频（ffmpeg 生成，1.6 KB）
+  const mp4 = Buffer.from('AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAAM0bW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAD6AAAAZAAAQAAAQAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAl50cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAABAAAAAAAAAZAAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAEAAAABAAAAAAAAkZWR0cwAAABxlbHN0AAAAAAAAAAEAAAGQAAAAAAABAAAAAAHWbWRpYQAAACBtZGhkAAAAAAAAAAAAAAAAAAAoAAAAEABVxAAAAAAALWhkbHIAAAAAAAAAAHZpZGUAAAAAAAAAAAAAAABWaWRlb0hhbmRsZXIAAAABgW1pbmYAAAAUdm1oZAAAAAEAAAAAAAAAAAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAAAQAAAUFzdGJsAAAAwXN0c2QAAAAAAAAAAQAAALFhdmMxAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAEAAQABIAAAASAAAAAAAAAABFUxhdmM2Mi4yOC4xMDIgbGlieDI2NAAAAAAAAAAAAAAAGP//AAAAN2F2Y0MBZAAK/+EAGmdkAAqscgREJsBEAAADAAQAAAMAKDxIlhGAAQAGaOhDjyyL/fj4AAAAABBwYXNwAAAAAQAAAAEAAAAUYnRydAAAAAAAADpwAAAAAAAAABhzdHRzAAAAAAAAAAEAAAACAAAIAAAAABRzdHNzAAAAAAAAAAEAAAABAAAAHHN0c2MAAAAAAAAAAQAAAAEAAAACAAAAAQAAABxzdHN6AAAAAAAAAAAAAAACAAAC3QAAAA8AAAAUc3RjbwAAAAAAAAABAAADZAAAAGJ1ZHRhAAAAWm1ldGEAAAAAAAAAIWhkbHIAAAAAAAAAAG1kaXJhcHBsAAAAAAAAAAAAAAAALWlsc3QAAAAlqXRvbwAAAB1kYXRhAAAAAQAAAABMYXZmNjIuMTIuMTAyAAAACGZyZWUAAAL0bWRhdAAAAq8GBf//q9xF6b3m2Ui3lizYINkj7u94MjY0IC0gY29yZSAxNjUgcjMyMjIgYjM1NjA1YSAtIEguMjY0L01QRUctNCBBVkMgY29kZWMgLSBDb3B5bGVmdCAyMDAzLTIwMjUgLSBodHRwOi8vd3d3LnZpZGVvbGFuLm9yZy94MjY0Lmh0bWwgLSBvcHRpb25zOiBjYWJhYz0xIHJlZj0xNiBkZWJsb2NrPTE6MDowIGFuYWx5c2U9MHgzOjB4MTMzIG1lPXVtaCBzdWJtZT0xMCBwc3k9MSBwc3lfcmQ9MS4wMDowLjAwIG1peGVkX3JlZj0xIG1lX3JhbmdlPTI0IGNocm9tYV9tZT0xIHRyZWxsaXM9MiA4eDhkY3Q9MSBjcW09MCBkZWFkem9uZT0yMSwxMSBmYXN0X3Bza2lwPTEgY2hyb21hX3FwX29mZnNldD0tMiB0aHJlYWRzPTIgbG9va2FoZWFkX3RocmVhZHM9MSBzbGljZWRfdGhyZWFkcz0wIG5yPTAgZGVjaW1hdGU9MSBpbnRlcmxhY2VkPTAgYmx1cmF5X2NvbXBhdD0wIGNvbnN0cmFpbmVkX2ludHJhPTAgYmZyYW1lcz04IGJfcHlyYW1pZD0yIGJfYWRhcHQ9MiBiX2JpYXM9MCBkaXJlY3Q9MyB3ZWlnaHRiPTEgb3Blbl9nb3A9MCB3ZWlnaHRwPTIga2V5aW50PTI1MCBrZXlpbnRfbWluPTUgc2NlbmVjdXQ9NDAgaW50cmFfcmVmcmVzaD0wIHJjX2xvb2thaGVhZD02MCByYz1jcmYgbWJ0cmVlPTEgY3JmPTIzLjAgcWNvbXA9MC42MCBxcG1pbj0wIHFwbWF4PTY5IHFwc3RlcD00IGlwX3JhdGlvPTEuNDAgYXE9MToxLjAwAIAAAAAmZYiBAAIf/ubA+ZZWc1d5E26/KrSLlJeKSOrCiJeV3ezaG+F4beEAAAALQZoILYh///6pnTQ=', 'base64');
+  check('传视频附件', (await api('PUT', '/api/files/shiyan-161/f3.mp4', mp4, 'video/mp4')).ok);
 
   const browser = await puppeteer.launch({ executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: 'new', args: ['--hide-scrollbars'] });
   try {
@@ -77,6 +80,7 @@ const items = {
     check('手机宽度不横向滚动', await noScroll());
     check('选项够大好点（高 ≥ 48）', await page.evaluate(() => [...document.querySelectorAll('.opt')].every((b) => b.getBoundingClientRect().height >= 48)));
     check('提交键一开始是灰的', await page.evaluate(() => document.querySelector('#c-shiyan-161 .go').disabled));
+    check('手机宽度：选项还在详情下面', await page.evaluate(() => { const c = document.querySelector('#c-shiyan-161'), p = c.querySelector('.pick'), i = c.querySelector('.info'); return !!p && !!i && p.getBoundingClientRect().top >= i.getBoundingClientRect().bottom; }));
     await page.screenshot({ path: path.join(OUT, 'shot-1-phone.png') });
     await page.screenshot({ path: path.join(OUT, 'shot-1-phone-full.png'), fullPage: true });
 
@@ -89,7 +93,8 @@ const items = {
     await page.evaluate(() => document.querySelector('.chip').click());
 
     // 选、写、提交
-    await page.evaluate(() => document.querySelector('#c-shiyan-161 .opt:nth-child(2)').click());
+    await page.evaluate(() => { document.querySelector('#c-shiyan-161').dataset.mark = '1'; document.querySelector('#c-shiyan-161 .opt:nth-child(2)').click(); });
+    check('点选项不重画整件事（展开的正文、正放着的视频不受影响）', await page.evaluate(() => document.querySelector('#c-shiyan-161').dataset.mark === '1'));
     check('点了 B：B 高亮，提交键亮了', await page.evaluate(() => { const c = document.querySelector('#c-shiyan-161'); return c.querySelector('.opt.on .k').textContent === 'B' && !c.querySelector('.go').disabled; }));
     await page.type('#c-shiyan-161 textarea', '先删旧的，不够再说');
     await page.evaluate(() => document.querySelector('#c-shiyan-161 .opt.on').scrollIntoView({ block: 'center' }));
@@ -141,6 +146,13 @@ const items = {
     check('HTML 附件能看，但它里面的脚本调不了接口', attText.includes('附件页') && !attText.includes('接口状态 200'), attText);
     await att.close();
 
+    // 视频附件单独点开（新标签页）也得放得了：要是也关进沙盒，播放器算不上本站，再取文件时不带 Cookie，被 401 挡回去（12-07 app-259 他点不开）
+    const vid = await ctx.newPage();
+    await vid.goto(BASE + '/f/shiyan-161/f3.mp4', { waitUntil: 'load' }).catch(() => {});
+    const played = await vid.waitForFunction(() => { const v = document.querySelector('video'); return !!v && v.readyState >= 1 && v.videoWidth === 64; }, { timeout: 8000 }).then(() => true, () => false);
+    check('视频附件单独点开能放', played, await vid.evaluate(() => { const v = document.querySelector('video'); return v ? 'readyState ' + v.readyState + '，networkState ' + v.networkState : '页面上没有播放器'; }).catch(String));
+    await vid.close();
+
     // 深色、电脑宽度
     await api('PUT', '/api/items/shiyan-163', items['shiyan-163']);
     await page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: 'dark' }]);
@@ -155,6 +167,50 @@ const items = {
 
     // 数据没变就不重画：整页重画会让他正看的图跳一下、正打的字丢光标
     await page.waitForSelector('#c-shiyan-163', { timeout: 15000 });   // 上面换成电脑宽度时 puppeteer 会整页重新加载，线上要等三四秒
+
+    // 电脑宽度：左边详情、右边选项；附件里的图和视频直接摆出来；点图在本页放大（12-07 他说每次都要单独点开、选项在下面还得翻回去看）
+    const at = (n, type, extra) => ({ name: n, url: '/f/shiyan-164/' + n, type, ...extra });
+    items['shiyan-164'] = { pid: 'shiyan', dept: '试验二部', who: 'leader', title: '新形象用哪一版', context: long, options: items['shiyan-161'].options, recommend: 'A', why: '认得出是原来那位',
+      files: [at('f1.png', 'image/svg+xml', { preview: '/f/shiyan-164/f1.preview.jpg' }), at('f4.png', 'image/svg+xml', { path: '/tmp/出图/c1-留眼镜.png' }), at('f5.png', 'image/svg+xml'), at('f3.mp4', 'video/mp4'), at('f2.html', 'text/html'), at('f6.png', 'image/svg+xml')],
+      created: '2026-12-07T12:50:00+08:00', state: 'open', delivered: false };
+    const tall = svg.replace(/260/g, '900');   // 竖图：把左边撑得比一屏长，好验右边跟不跟着走
+    check('上报 shiyan-164', (await api('PUT', '/api/items/shiyan-164', items['shiyan-164'])).ok);
+    for (const [n, data, type] of [['f1.png', svg, 'image/svg+xml'], ['f1.preview.jpg', svg, 'image/svg+xml'], ['f4.png', tall, 'image/svg+xml'], ['f5.png', tall, 'image/svg+xml'], ['f3.mp4', mp4, 'video/mp4'], ['f2.html', '<!doctype html><h1>附件页</h1>', 'text/html; charset=utf-8'], ['f6.png', svg, 'image/svg+xml']])
+      if (!(await api('PUT', '/api/files/shiyan-164/' + n, data, type)).ok) check('传 shiyan-164 的 ' + n, false, '没传上');
+    await page.click('#reload');
+    await page.waitForSelector('#c-shiyan-164', { timeout: 15000 });
+    const geo = await page.evaluate(() => { const c = document.querySelector('#c-shiyan-164'); const q = (s) => c.querySelector(s) ? c.querySelector(s).getBoundingClientRect() : {}; const i = q('.info'), p = q('.pick'); return { infoRight: i.right, infoTop: i.top, infoH: i.height, pickLeft: p.left, pickTop: p.top, vh: innerHeight }; });
+    check('电脑宽度：选项在详情右边', geo.pickLeft >= geo.infoRight && Math.abs(geo.pickTop - geo.infoTop) < 4, JSON.stringify(geo));
+    // 折不折是画出来之后下一帧才量的，所以等一下再看
+    check('电脑宽度：长正文不折', await page.waitForFunction(() => { const c = document.querySelector('#c-shiyan-164'), m = c.querySelector('.md'); return !m.classList.contains('clip') && m.scrollHeight <= m.clientHeight + 1 && c.querySelector('.more').hidden; }, { timeout: 3000 }).then(() => true, () => false));
+    const laid = await page.evaluate(() => { const c = document.querySelector('#c-shiyan-164'); return { shots: [...c.querySelectorAll('.shots img, .shots video')].map((n) => n.getAttribute('src')).join(), links: [...c.querySelectorAll('.files a')].map((a) => a.textContent).join(), caps: [...c.querySelectorAll('.shots figcaption')].map((n) => n.textContent).join('|') }; });
+    check('没在正文里用到的图和视频直接摆在页面上，不用点开', laid.shots === '/f/shiyan-164/f4.png,/f/shiyan-164/f5.png,/f/shiyan-164/f3.mp4,/f/shiyan-164/f6.png' && laid.links === '附件 f2.html', JSON.stringify(laid));
+    check('每个附件下面写着第几个、原来叫什么', laid.caps === '附件 2　c1-留眼镜|附件 3　f5.png|附件 4　f3.mp4|附件 6　f6.png', laid.caps);
+    await page.evaluate(() => { const s = document.querySelector('#c-shiyan-164 .shots'); if (s) s.scrollIntoView({ block: 'center' }); });
+    check('摆出来的图真的加载出来了', await page.waitForFunction(() => { const i = document.querySelector('#c-shiyan-164 .shots img'); return i.complete && i.naturalWidth > 0; }, { timeout: 8000 }).then(() => true, () => false));
+    await page.evaluate(() => document.querySelector('#c-shiyan-164 .shots figure:last-child').scrollIntoView({ block: 'center' }));
+    const rows = await page.waitForFunction(() => { const s = document.querySelector('#c-shiyan-164 .shots'), f = [...s.querySelectorAll('figure')].map((x) => x.getBoundingClientRect().width), i = s.querySelector('figure:last-child img'); return i.complete && i.naturalWidth > 0 && f[3] >= s.clientWidth - 2 && f[0] < s.clientWidth * 0.6; }, { timeout: 8000 }).then(() => true, () => false);
+    check('横着的图自己占一整行，竖着的并排', rows);
+    await page.evaluate(() => document.querySelector('#c-shiyan-164 .shots').scrollIntoView({ block: 'center' }));
+    await page.screenshot({ path: path.join(OUT, 'shot-6-desktop-two-columns.png') });
+    await page.evaluate(() => { const i = (document.querySelector('#c-shiyan-164 .info') || document.querySelector('#c-shiyan-164')).getBoundingClientRect(); scrollTo(0, scrollY + i.bottom - innerHeight + 40); });   // 翻到详情最底下
+    const stick = await page.evaluate(() => { const c = document.querySelector('#c-shiyan-164'); const p = (c.querySelector('.pick') || c).getBoundingClientRect(); return { cardTop: c.getBoundingClientRect().top, pickTop: p.top, pickBottom: p.bottom, vh: innerHeight }; });
+    check('往下翻详情时，选项一直停在眼前', stick.cardTop < -200 && stick.pickTop >= 0 && stick.pickBottom <= stick.vh, JSON.stringify(stick));
+    await page.screenshot({ path: path.join(OUT, 'shot-7-desktop-scrolled.png') });
+    const tabs = (await ctx.pages()).length;
+    await page.evaluate(() => { const i = document.querySelector('#c-shiyan-164 .shots img'); if (i) i.click(); });
+    check('点图在本页放大，不开新标签页；放大看的是原图', (await ctx.pages()).length === tabs && await page.evaluate(() => { const i = document.querySelector('dialog[open] img'); return !!i && i.getAttribute('src') === '/f/shiyan-164/f4.png'; }));
+    await new Promise((r) => setTimeout(r, 400));
+    await page.screenshot({ path: path.join(OUT, 'shot-8-viewer.png') });
+    await page.keyboard.press('ArrowRight');
+    check('放大后按右方向键看下一张', await page.evaluate(() => { const i = document.querySelector('dialog[open] img'); return !!i && i.getAttribute('src') === '/f/shiyan-164/f5.png'; }));
+    await page.keyboard.press('ArrowRight');
+    check('视频也排在里面一起翻', await page.evaluate(() => { const v = document.querySelector('dialog[open] video'); return !!v && v.getAttribute('src') === '/f/shiyan-164/f3.mp4'; }));
+    for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowLeft');
+    check('按左方向键往回翻，能翻到正文里嵌的那张', await page.evaluate(() => { const i = document.querySelector('dialog[open] img'); return !!i && i.getAttribute('src') === '/f/shiyan-164/f1.png'; }));
+    await page.keyboard.press('Escape');
+    check('按 Esc 关掉放大', await page.evaluate(() => !document.querySelector('dialog[open]')));
+    await page.evaluate(() => scrollTo(0, 0));
     await page.evaluate(() => { document.querySelector('#c-shiyan-163').dataset.mark = '1'; });
     await Promise.all([page.waitForResponse((r) => r.url().endsWith('/api/items') && r.request().method() === 'GET'), page.click('#reload')]);
     await new Promise((r) => setTimeout(r, 500));
