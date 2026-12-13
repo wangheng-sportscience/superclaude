@@ -29,11 +29,13 @@ CONTINUE_TEXT = ('Your claude.ai usage limit has reset. Continue the task you we
                  '这条是系统在额度恢复后自动发的，不是老板的新指示。）')
 # 12-07：全机连不上模型接口一个多小时，会话停在连接报错上，恢复后没人叫。下面三种是那晚对话记录里的原文开头
 NET_ERRORS = ('API Error: Connection refused', "API Error: Can't reach the API server", 'API Error: Connection lost mid-response')
+# 12-13：网络出口一时不对（代理掉了一下），请求在到接口前被拦，error 记成 invalid_request
+NET_BLOCKED = "API Error: Request blocked before it reached Anthropic's API (HTTP 403)"
 NET_COOLDOWN = 300        # 停在连接报错上的：自动重叫的最短间隔；接着窗口的页也是断了这么久才先停后叫
 NET_BACKOFF = 5           # 叫起来又撞上的：两次叫之间隔 5、10、20…分钟，每次翻倍，最多翻这么多次（160 分钟一次）
 NET_STREAK_RESET = 6 * 3600   # 这么久没再因为连接报错叫过它：下一次断网从 5 分钟重新算
 NET_MAX_AGE = 12 * 3600   # 断了更久还没人管的不叫：多半是早就没人用的旧会话
-NET_TEXT = ('（superclaude 自动续接：刚才这台机器连不上模型接口（连接被拒绝或中途断开），那一轮断在半路，现在连得上了。'
+NET_TEXT = ('（superclaude 自动续接：刚才这台机器连不上模型接口（连接被拒绝、中途断开或网络出口被拦），那一轮断在半路，现在连得上了。'
             '接着干断线前手上那件事，已经做完的别重做。'
             '之前在后台跑的命令可能还在跑，也可能已经跑完，先看它们的输出文件再决定。干完照原来的规矩汇报。'
             '这条是系统在网络恢复后自动发的，不是老板的新指示。）')
@@ -71,8 +73,8 @@ def _kind(rec) -> Optional[str]:
         text = _first_text(rec)
         if rec.get('error') == 'rate_limit' and text.startswith("You've hit your"):
             return 'hard'
-        if rec.get('error') == 'server_error' and text.startswith(NET_ERRORS):
-            return 'net'   # 这台机器连不上模型接口；服务端过载（529）之类不算
+        if rec.get('error') == 'server_error' and text.startswith(NET_ERRORS) or text.startswith(NET_BLOCKED):
+            return 'net'   # 这台机器连不上模型接口或出口被拦；服务端过载（529）之类不算
     return None
 
 

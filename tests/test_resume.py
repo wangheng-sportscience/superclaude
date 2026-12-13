@@ -72,6 +72,23 @@ class LimitEvent(Case):
                 self.assertIsNotNone(e)
                 self.assertEqual((e['kind'], e['uuid'], e['ts'], e['reset']), ('net', 'n1', TS0, None))
 
+    def test_region_block_403_is_pending(self):
+        # 12-13 22:37 App leader 停在这条上没人叫：网络出口一时不对，请求在到接口前被拦；error 是 invalid_request（原文照抄）
+        rec = net("API Error: Request blocked before it reached Anthropic's API (HTTP 403) · the network this request came from "
+                  "isn't allowed: usually an unsupported region, or a VPN, proxy or hosting network · signing in again won't "
+                  "change this · check your VPN or network and retry · supported regions: https://anthropic.com/supported-countries")
+        rec['error'] = 'invalid_request'
+        self.write([assistant(), rec])
+        e = resume.limit_event('s1')
+        self.assertIsNotNone(e)
+        self.assertEqual(e['kind'], 'net')
+
+    def test_other_invalid_requests_are_not_pending(self):
+        rec = net('API Error: 400 {"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long"}}')
+        rec['error'] = 'invalid_request'
+        self.write([rec])
+        self.assertIsNone(resume.limit_event('s1'))
+
     def test_connection_error_followed_by_real_reply_or_human_is_recovered(self):
         real = {'type': 'assistant', 'message': {'model': 'claude-fable-5-2', 'content': [{'type': 'text', 'text': 'ok'}]}}
         human = {'type': 'user', 'message': {'role': 'user', 'content': '继续'}}
