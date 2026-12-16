@@ -21,7 +21,13 @@ class TestLayout(Case):
         for p in self.people:
             self.assertIn('tab name="%s"' % p['id'], kdl)
         self.assertIn('tab name="_outside"', kdl)
-        self.assertIn('ui', layout.tab_kdl('app')); self.assertIn('pane', layout.tab_kdl('app')); self.assertIn('size=%d' % (layout.SIDE + 2), layout.tab_kdl('app'))
+        tab = layout.tab_kdl('app')
+        self.assertIn('ui', tab); self.assertIn('pane', tab); self.assertIn('size=%d' % (layout.SIDE + 1), tab)
+
+    def test_zellij_config_disables_pane_frames(self):
+        cfg = (layout.paths.repo() / 'zellij' / 'config.kdl').read_text(encoding='utf-8')
+        self.assertIn('pane_frames false', cfg)
+        self.assertNotIn('pane_frames true', cfg)
 
     def test_dialog_pane_has_no_name(self):
         kdl = layout.tab_kdl('app')
@@ -79,3 +85,21 @@ class TestLayout(Case):
         layout.goto('app-ios')
         self.assertEqual(self.zj_calls(), [['move-focus', 'right'], ['go-to-tab-name', 'app-ios'], ['move-focus', 'right']])
         self.assertEqual(self.active(), 'app-ios')
+
+    def test_sync_waits_when_new_tab_returns_empty_on_router_timeout(self):
+        # zellij 0.44.3 高负载下 new-tab 超 1 秒先空手返回，异步落页后才变成 active；sync_tabs 须等它落完再切回原页
+        from unittest import mock
+        calls = []
+        tabs_seq = [
+            [('zongkong', False, 0), ('app', True, 1)],
+            [('zongkong', False, 0), ('app', True, 1), ('app-2', False, 2)],
+            [('zongkong', False, 0), ('app', False, 1), ('app-2', True, 2)],
+        ]
+        with mock.patch.object(layout.ext, 'tabs', side_effect=lambda: tabs_seq.pop(0)), \
+                mock.patch.object(layout.ext, 'zj', side_effect=lambda *a: (calls.append(a), '')[1]), \
+                mock.patch('time.sleep'):
+            new = {'id': 'app-2', 'dept': 'App 开发部', 'name': '文案', 'role': 'staff', 'engine': 'Claude'}
+            layout.sync_tabs([p for p in self.people if p['id'] in ('zongkong', 'app')] + [new])
+        self.assertEqual(tabs_seq, [])
+        self.assertEqual([c[0] for c in calls], ['new-tab', 'go-to-tab-name', 'move-focus'])
+        self.assertEqual(calls[1], ('go-to-tab-name', 'app'))

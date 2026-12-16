@@ -14,7 +14,7 @@ SID_IOS = 'fef073ee-474b-5605-9d56-a3951a6df728'
 SID_APP = '2b494d3a-ecb8-56a2-b310-fc6cd3f96c66'
 SID_OLD = 'aaaaaaaa-1111-4222-8333-444444444444'
 SID_ARCH = 'bbbbbbbb-1111-4222-8333-444444444444'
-ASSIST = '叫外包用 `superclaude assist <kimi|grok|deepseek> %s <任务单文件> --dir <目录>`，放后台跑：Kimi 写初稿，Grok、DeepSeek 审查；规矩自动带上，别再自己拼。写和审不同家；交回来的活逐行核过再用。'
+ASSIST = '叫外包用 `superclaude assist <agy|grok|deepseek> %s <任务单文件> --dir <目录>`，放后台跑：agy 写初稿，Grok、DeepSeek 审查；规矩自动带上，别再自己拼。写和审不同家；交回来的活逐行核过再用。'
 
 
 class TestCard(Case):
@@ -34,6 +34,18 @@ class TestCard(Case):
         t = card.text_for(self.doc, SID_IOS)
         self.assertIn('App 开发部 · iOS', t); self.assertIn('（员工）', t)
         self.assertIn(str(paths.post_file('app-ios')), t); self.assertIn('superclaude find app', t)
+
+    def test_c11_claude_staff_card_uses_tell_when_leader_is_on_agy(self):
+        def to_agy(d):
+            roster.by_id(d, 'app')['engine'] = 'Agy'
+            roster.set_agy_sid(d, 'app', '5b140000-1111-4222-8333-000000000011')
+        roster.update(to_agy)
+        doc = roster.load()
+        with mock.patch.dict('os.environ', COMPANY_DATA='/Users/username/agent-company-data'):
+            t = card.text_for(doc, SID_IOS)
+        self.assertIn('superclaude tell app "<状态、一句结论、汇报路径>"', t)
+        self.assertNotIn('superclaude find app', t)
+        self.assertLessEqual(len(t), 700)
 
     def test_staff_without_leader_has_no_find(self):
         roster.update(lambda d: d['people'].remove(roster.by_id(d, 'app')))
@@ -115,6 +127,10 @@ class TestCard(Case):
         self.assertIsNone(card.text_for(self.doc, '未知', title='别的', now=1000))
         card.mark_starting('不在册', 'nobody', now=1000)
         self.assertIsNone(card.text_for(self.doc, '未知', title='不在册', now=1000))
+
+    def test_b19_future_starting_marker_is_not_fresh(self):
+        card.mark_starting('App 开发部-新人', 'app-ios', now=2000)
+        self.assertIsNone(card.text_for(self.doc, '未知', title='App 开发部-新人', now=1000))
 
     def test_nudge_only_over_threshold(self):
         self.assertNotIn('注意：', card.text_for(self.doc, SID_IOS, ctx=200000))
@@ -204,3 +220,20 @@ class TestFind(Case):
     def test_find_unknown_exit_2(self):
         self.assertEqual(self.run_find('nobody')[0], 2)
         self.assertEqual(self.run_find()[0], 2)
+
+    def test_c11_find_agy_post_prompts_tell_without_empty_session_name(self):
+        # 已在 Agy 的岗位（含已有 sid 和刚对齐尚无 sid 两种）：直接提示改用 superclaude tell，不输出空会话名「」
+        for sid in ('5b140000-1111-4222-8333-000000000011', None):
+            with self.subTest(sid=sid):
+                def to_agy(d, s=sid):
+                    roster.by_id(d, 'app')['engine'] = 'Agy'
+                    roster.set_agy_sid(d, 'app', s)
+                roster.update(to_agy)
+                code, out = self.run_find('app')
+                self.assertEqual(code, 0)
+                self.assertIn('superclaude tell app', out)
+                self.assertNotIn('「」', out)
+        # 外包 helper agy 不是岗位信箱，仍按无会话返回 1
+        code_helper, out_helper = self.run_find('agy')
+        self.assertEqual(code_helper, 1)
+        self.assertNotIn('superclaude tell agy', out_helper)

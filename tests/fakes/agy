@@ -1,0 +1,46 @@
+#!/usr/bin/python3
+import json
+import os
+import sys
+from pathlib import Path
+
+from helper import run
+
+GROUPS = ('[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.9971,'
+          '"reset_time":"2026-12-22T02:24:48Z"},{"id":"gemini-5h","window":"5h","remaining_fraction":0.9917,'
+          '"reset_time":"2026-12-15T21:59:38Z"}]},\n {"name":"Claude and GPT models","buckets":[{"id":"3p-weekly",'
+          '"window":"weekly","remaining_fraction":0.9993,"reset_time":"2026-12-22T17:02:25Z"},{"id":"3p-5h",'
+          '"window":"5h","remaining_fraction":0.9985,"reset_time":"2026-12-15T22:02:25Z"}]}]')
+
+args = sys.argv[1:]
+d = Path(os.environ.get('FAKE_DIR', '/nonexistent'))
+if args == ['--version']:
+    print('1.5.31')
+elif args in (['--help'], ['-h']):
+    p = d / 'agy_help'
+    print(p.read_text(encoding='utf-8') if p.exists()
+          else 'agy --mode --remote-control --conversation --output-format --print-timeout --model --effort --settings')
+elif args == ['login', '--status']:
+    p = d / 'agy_login_out'
+    print(p.read_text(encoding='utf-8') if p.exists() else 'Signed in')
+    rc = int((d / 'agy_login_rc').read_text().strip()) if (d / 'agy_login_rc').exists() else 0
+    raise SystemExit(rc)
+elif args == ['remote-control', 'status']:
+    p = d / 'agy_rc_status'
+    print(p.read_text(encoding='utf-8') if p.exists() else 'Remote control daemon is running (PID 51963)')
+elif args[:2] == ['conversations', 'list']:
+    p = d / 'agy_conv_list'
+    print(p.read_text(encoding='utf-8') if p.exists() else 'ID  SIZE  MODIFIED  STATUS  TITLE')
+    raise SystemExit(int((d / 'agy_conv_rc').read_text().strip()) if (d / 'agy_conv_rc').exists() else 0)
+elif args[:1] == ['usage'] and '--json' in args:
+    p = d / 'agy_usage'
+    print(p.read_text(encoding='utf-8') if p.exists() else '{"command":{"data":{"groups":%s}}}' % GROUPS)
+elif 'stream-json' in args and (d / 'agy_stream').exists():
+    sys.stdout.write((d / 'agy_stream').read_text(encoding='utf-8'))
+    sys.stdout.flush()
+    rc = int((d / 'agy_rc').read_text().strip()) if (d / 'agy_rc').exists() else 0
+    if (d / 'agy_stderr').exists():
+        sys.stderr.write((d / 'agy_stderr').read_text(encoding='utf-8'))
+    raise SystemExit(rc)
+else:
+    raise SystemExit(run('agy'))

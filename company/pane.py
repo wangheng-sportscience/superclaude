@@ -1,4 +1,5 @@
 """右边的对话位：没接入会话时显示一屏说明，按回车把对应会话接进来或开起来，退出后回到说明屏。"""
+import io
 import os
 import re
 import select
@@ -7,9 +8,32 @@ import sys
 import termios
 import time
 
-from . import assist, call, decide, ext, moved, paths, posts, render, roster, status
+from . import agy, agyrun, assist, call, decide, ext, mail, moved, paths, posts, render, roster, status
 
-ENGINE_CMD = {'Grok': ['grok'], 'Kimi': ['kimi']}   # DeepSeek 没有对话界面，只在后台被叫
+
+def _agy_cmd():
+    try:
+        exe = agy.binary()
+    except agy.AgyError:
+        exe = os.path.abspath(os.environ.get('COMPANY_AGY') or os.path.expanduser('~/.local/bin/agy'))
+    return [exe, '--mode', 'auto', '--remote-control', '--settings', agy.ALLOW_OUTSIDE]
+
+
+class _EngineCmd(dict):
+    def __getitem__(self, key):
+        return _agy_cmd() if key == 'Agy' else super().__getitem__(key)
+
+    def get(self, key, default=None):
+        return _agy_cmd() if key == 'Agy' else super().get(key, default)
+
+    def values(self):
+        return [self[k] for k in self]
+
+    def items(self):
+        return [(k, self[k]) for k in self]
+
+
+ENGINE_CMD = _EngineCmd({'Grok': ['grok'], 'Agy': []})   # DeepSeek 没有对话界面，只在后台被叫
 _TABLE_ONLY = frozenset('|-: \t─━│┃┼├┤┬┴╋┌┐└┘')
 _REPORT_STATE_COLORS = {'做完了': 'busy', '等回答': 'wait', '等验收': 'wait', '卡住了': 'hot', None: 'dim'}
 
@@ -115,6 +139,15 @@ def _report_lines(report, size=None, budget=None):
     return out + content
 
 
+def _hold_claude(s_cur):
+    return bool(s_cur and (
+        s_cur.get('busy')
+        or s_cur.get('status') == 'waiting'
+        or (s_cur.get('state') == 'working' and s_cur.get('alive'))
+        or (s_cur.get('alive') and s_cur.get('kind') != 'background')
+    ))
+
+
 def plan(person, snap, report, size=None):
     """返回 (说明几行, 按回车运行的命令或 None, up)。up 为真：按回车先 call.open_bg 在后台起会话，再 attach 它（此时命令是 None）。"""
     size = (100, 40) if size is None else size
@@ -124,7 +157,7 @@ def plan(person, snap, report, size=None):
         return lines + _report_lines(report, size, budget), argv, up
 
     engine = person.get('engine', 'Claude')
-    if person.get('role') == 'helper' or engine != 'Claude':
+    if person.get('role') == 'helper':
         cmd = ENGINE_CMD.get(engine)
         lines = ['这是外包 Agent：%s。' % engine, '']
         lines += (['按回车，在这里打开 %s 的界面，你可以直接用它。' % engine] if cmd else
@@ -152,7 +185,36 @@ def plan(person, snap, report, size=None):
         if history:
             lines += ['', '最近帮过：'] + history
         return finish(lines, list(cmd) if cmd else None, False)
+    if engine == 'Agy':
+        from . import agyrun
+        now_txt = status.of(person, snap, report)[1]
+        if agyrun.is_busy(person['id']):
+            tail = agyrun.read_turn_log_tail(person['id'], 12)
+            lines = ['这是一个 agy 会话，正在后台跑一轮（%s）。' % now_txt, '',
+                     '按回车：先看这一轮的实时日志，这一轮一结束自动打开 agy 界面（退出 agy 后自动回到这里）。']
+            if tail:
+                lines += ['', '最近进展：'] + ['  ' + x for x in tail]
+            return finish(lines, ext.argv_agy_open(person['id'], wait=True), False)
+        lines = ['这是一个 agy 岗位会话，现在的状态：%s。' % now_txt, '',
+                 '按回车，直接打开它的 agy 交互界面（带 --mode auto --remote-control，手机/网页 antigravity.google.com 同步可看）。']
+        why = str(agyrun.read_state(person['id']).get('last_error') or '')
+        if why.startswith(agyrun.SKIPPED_BACK):   # 任务栏只放得下短句，原因整句在这
+            lines.insert(1, why)
+        return finish(lines, ext.argv_agy_open(person['id'], wait=True), False)
+    try:
+        want_eng = roster.target_engine(roster.load(), person)
+    except roster.LOAD_ERRORS:
+        want_eng = engine
     sid = person.get('sid')
+    s_cur = snap['by_sid'].get(sid) if sid else None
+    if want_eng == 'Agy' and not _hold_claude(s_cur):
+        lines = ['该岗位目标引擎已切到 agy（当前尚未完成对齐）。', '',
+                 '按回车，自动完成引擎对齐并打开它的 agy 交互界面。']
+        from . import agyrun
+        skip = agyrun.read_state(person['id']).get('align_skip')
+        if skip:   # 和 agy 那边「没切回 Claude」一样：任务栏只放短句，原因整句在这
+            lines.insert(1, '没切到 agy：%s' % skip)
+        return finish(lines, ext.argv_agy_open(person['id'], wait=True), False)
     if not sid and person.get('session'):
         return finish(['上次已经派出这个会话，但还没查到会话 ID。',
                        '为避免重复，不会按名字乱接，也不会重新开；请让总裁办公室核对花名册。'], None, False)
@@ -240,6 +302,9 @@ def _inbox(width=None):
     outside = status.outside_waiting(snap, doc)
     if outside:
         blocks.append([('note', x) for x in fold('任务栏以外还有 %d 个会话在等你（不在花名册上，这里不列名字）。' % outside)])
+    failed = mail.failed_notice()
+    if failed:
+        blocks.append([('note', x) for x in fold(failed)])
     out = []
     for block in blocks:
         out += ([('', '')] if out else []) + block
@@ -281,7 +346,7 @@ def _run_child(argv, watch=None):
         try:
             signal.signal(signal.SIGINT, signal.SIG_DFL)   # 对话位自己不理 Ctrl+C（run 里设的），起的命令要照常收到
             os.chdir(os.path.expanduser('~'))
-            os.environ['CLAUDE_CODE_DISABLE_TERMINAL_TITLE'] = '1'   # 不让 claude 改窗格标题（窗口标题要保持只有 SuperClaude）
+            os.environ['CLAUDE_CODE_DISABLE_TERMINAL_TITLE'] = '1'   # 不让 claude 改窗格标题（窗口标题要保持只有 SuperCompany）
             os.execvp(argv[0], argv)
         except OSError:
             pass
@@ -364,24 +429,63 @@ def _screen(pid, fresh=False, size=None):
                     ['现在查不到 Claude 会话状态，没有接进、恢复或新开。请稍后再试。'], None, False, None)
         # 按回车那一刻先认领：刚在别的窗口按了 ← 的会话，任务栏还没来得及认，不能拿旧 ID 去恢复出一份分叉。
         # 认没认到都重读：任务栏可能正好抢先认领了（这边返回空）、写也可能失败，都要按磁盘上最新的花名册定
+        align_err = None
         if fresh:
             moved.adopt(doc, snap)
             doc = roster.load()
             p = roster.by_id(doc, pid)
+            if p and p.get('role') != 'helper' and roster.target_engine(doc, p) != p.get('engine', 'Claude'):
+                from . import agyrun
+                res, detail = agyrun.align_person(pid)
+                if res in ('skip', 'fail'):
+                    align_err = detail
+                snap = status.snapshot(0)
+                doc = roster.load()
+                p = roster.by_id(doc, pid)
     except roster.RosterError:
         raise
     except roster.LOAD_ERRORS as e:
         raise roster.RosterError('花名册读不了：%s' % e) from e
     if not p:
         return '（已移除）', ['这个人已经不在花名册上了。'], None, False, None
-    lines, argv, up = plan(p, snap, posts.latest_report(pid), size=size)
+    rep = posts.latest_report(pid)
+    if align_err and roster.target_engine(doc, p) == 'Agy' and p.get('engine', 'Claude') != 'Agy':
+        s_cur = snap['by_sid'].get(p.get('sid')) if p.get('sid') else None
+        if not _hold_claude(s_cur):
+            head = ['该岗位目标引擎已切到 agy（当前尚未完成对齐）。', '', '暂无法切到 agy：%s' % align_err]
+            budget = ((100, 40) if size is None else size)[1] - 7 - len(head)
+            return roster.title(p), head + _report_lines(rep, size, budget), None, False, p.get('sid')
+    lines, argv, up = plan(p, snap, rep, size=size)
+    if align_err and align_err not in '\n'.join(lines):
+        lines = [lines[0], '暂无法完成引擎对齐：%s' % align_err] + lines[1:]
     return roster.title(p), lines, argv, up, p.get('sid')
+
+
+def _pty_closed(stdin) -> bool:
+    if not isinstance(stdin, io.TextIOBase):
+        return False
+    try:
+        fd = stdin.fileno()
+        if hasattr(select, 'kqueue'):
+            kq = select.kqueue()
+            try:
+                ev = kq.control([select.kevent(fd, select.KQ_FILTER_READ, select.KQ_EV_ADD | select.KQ_EV_ONESHOT)], 1, 0)
+                return bool(ev and (ev[0].flags & select.KQ_EV_EOF))
+            finally:
+                kq.close()
+        p = select.poll()
+        p.register(fd, select.POLLHUP)
+        return any(ev & select.POLLHUP for _, ev in p.poll(0))
+    except (OSError, ValueError):
+        return True
 
 
 def run(pid):
     # 说明屏上按 Ctrl+C 不能把对话位打死：进程一退，再按一次 zellij 就把这个窗格关了，这一页只剩任务栏
     signal.signal(signal.SIGINT, signal.SIG_IGN)
-    shown, note = None, []
+    signal.signal(signal.SIGHUP, lambda *_: sys.exit(0))
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    shown, note, fresh_screen = None, [], None
     try:   # 起子进程前的终端状态：claude attach 被 SIGKILL 或崩了，没机会退出 raw 模式、鼠标上报，回来要恢复
         tty0 = termios.tcgetattr(sys.stdin.fileno())
     except (termios.error, OSError, ValueError, AttributeError):
@@ -401,12 +505,16 @@ def run(pid):
             size = tuple(os.get_terminal_size(sys.stdout.fileno()))
         except (OSError, ValueError):
             size = (100, 40)
-        try:
-            title, lines = _screen(pid, size=size)[:2]
-        except roster.RosterError as e:   # 手改写坏了：提示一下接着等，改好后下一次重画自己恢复
-            title, lines = '花名册读不了，先等它改好', [str(e)]
-        except roster.LOAD_ERRORS as e:   # 状态缓存、汇报、对话记录读不了（磁盘、权限之类）
-            title, lines = '读不了状态或汇报，稍后会自己重试', [str(e)]
+        if fresh_screen is not None:
+            title, lines = fresh_screen
+            fresh_screen = None
+        else:
+            try:
+                title, lines = _screen(pid, size=size)[:2]
+            except roster.RosterError as e:   # 手改写坏了：提示一下接着等，改好后下一次重画自己恢复
+                title, lines = '花名册读不了，先等它改好', [str(e)]
+            except roster.LOAD_ERRORS as e:   # 状态缓存、汇报、对话记录读不了（磁盘、权限之类）
+                title, lines = '读不了状态或汇报，稍后会自己重试', [str(e)]
         text = '\x1b[2J\x1b[H\n  \x1b[1m%s\x1b[0m\n\n%s\n\n  ' % (title, '\n'.join('  ' + x for x in lines + note))
         if text != shown:   # 内容变了才重画，免得闪
             shown = text
@@ -415,8 +523,8 @@ def run(pid):
         if not select.select([sys.stdin], [], [], 4)[0]:
             continue   # 没按键：过几秒刷新一次状态和汇报
         if not sys.stdin.readline():
-            if not sys.stdin.isatty():
-                return   # 标准输入不是终端、又读完了：没人能再按回车
+            if not sys.stdin.isatty() or _pty_closed(sys.stdin):
+                return   # 标准输入不是终端，或 PTY 主端已关闭：没人能再按回车
             time.sleep(0.2)   # 终端上按了 Ctrl+D：接着等回车，稍停一下免得空转
             continue
         shown, note = None, []
@@ -429,10 +537,19 @@ def run(pid):
             sys.stdout.flush()
             try:
                 argv, sid = ext.argv_attach(call.open_bg(pid)), _READ   # 刚开的会话：attach 前现读
+            except call._SwitchedToAgy as e:
+                try:
+                    title, lines, argv, up, sid = _screen(pid, fresh=True, size=size)
+                except roster.LOAD_ERRORS:
+                    argv, up = None, False
+                if up or not argv:
+                    note = ['', str(e)]
+                    continue
             except call._CallError as e:
                 note = ['', str(e)]
                 continue
         if not argv:
+            fresh_screen = (title, lines)
             continue
         while True:
             code, by_watch = _attach(pid, argv, sid)
@@ -440,6 +557,9 @@ def run(pid):
             if code == 127:
                 note = ['', '启动失败：命令起不来（%s）。' % argv[0]]
                 break
+            if any(argv[i:i + 2] == ['agy-open', pid] for i in range(len(argv) - 1)):   # 被拒（退出码 agyrun.OPEN_REFUSED）或切回不明时的交代：它打印的会被清屏，从 state 取来留在屏上
+                why = agyrun.take_open_note(pid)
+                note = ['', why] if why else note
             if not by_watch:
                 break
             note = []   # 换班：立刻现算，能接就不等回车；接上了就不留旧提示，免得之后正常退出时还挂着

@@ -66,13 +66,17 @@ def org_state_file() -> Path:
     return cache_dir() / 'claude-orgs.json'
 
 
-def kimi_usage_file() -> Path:
-    # 老板自己的 Kimi 状态栏脚本写的额度缓存；任务栏只读它
-    return Path(os.environ.get('COMPANY_KIMI_USAGE') or Path.home() / '.kimi-code' / 'statusline' / 'usage-cache.json')
+def agy_usage_file() -> Path:
+    return cache_dir() / 'agy-usage.json'
+
+
+def agy_settings_file() -> Path:
+    # 他的 agy 全局设置（默认模型在这里）；只读不写
+    return Path(os.environ.get('COMPANY_AGY_SETTINGS') or Path.home() / '.gemini' / 'antigravity-cli' / 'settings.json')
 
 
 def grok_usage_file() -> Path:
-    # Grok 的额度缓存：company/grokusage.py 从 Grok 界面里抄出来写的，格式同 Kimi 的
+    # Grok 的额度缓存：company/grokusage.py 从 Grok 界面里抄出来写的
     return cache_dir() / 'grok-usage.json'
 
 
@@ -87,3 +91,19 @@ def starting_file(session_name: str) -> Path:
 
 def claude_settings() -> Path:
     return Path(os.environ.get('COMPANY_CLAUDE_SETTINGS') or Path.home() / '.claude' / 'settings.json')
+
+
+def agy_home(pid: str) -> Path:
+    return data() / 'agy' / pid
+
+
+def agy_state_dir(pid: str) -> Path:
+    return cache_dir() / 'agy' / pid
+
+
+def mail_dir(pid: str) -> Path:
+    return data() / 'mail' / pid
+
+
+def memory_dir() -> Path:
+    return Path(os.environ.get('COMPANY_MEMORY') or (projects_dir() / ''.join(c if c.isalnum() else '-' for c in str(Path.home())) / 'memory'))

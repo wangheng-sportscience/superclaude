@@ -995,6 +995,35 @@ class Run(_WakeCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn('superclaude 续接 [--list]', result.stdout)
 
+    def test_b18_broken_roster_and_unwritable_log_report_reason_without_traceback_and_save_state(self):
+        exe = str(paths.repo() / 'bin' / 'superclaude')
+        self.set_usage(0, time.time() + 3600)
+        # 1. resume.log 写不了（例如变成目录）：前台打一行原因、不打 traceback；后台模式照样叫完并 save_state
+        (paths.cache_dir() / 'resume.log').mkdir(parents=True, exist_ok=True)
+        r_auto = subprocess.run([exe, '续接', '--auto'], capture_output=True, text=True, env=os.environ)
+        self.assertEqual(r_auto.returncode, 0, r_auto.stderr)
+        self.assertNotIn('Traceback', r_auto.stderr)
+        self.assertEqual(resume.load_state(time.time())['done'], {self.sid: 'w1'})
+
+        self.write_transcript([wrap(u='w2')])
+        r_now = subprocess.run([exe, '续接'], capture_output=True, text=True, env=os.environ)
+        self.assertEqual(r_now.returncode, 0, r_now.stderr)
+        self.assertNotIn('Traceback', r_now.stderr)
+        self.assertIn('续接日志写不了', r_now.stdout)
+        self.assertEqual(resume.load_state(time.time())['done'].get(self.sid), 'w2')
+
+        # 2. 花名册读不了：前台打一行原因、不打 traceback；后台照样 save_state
+        resume._state_file().unlink()
+        paths.roster_file().write_text('{坏的', encoding='utf-8')
+        for args in (['续接'], ['续接', '--list'], ['续接', '--auto']):
+            r_bad = subprocess.run([exe] + args, capture_output=True, text=True, env=os.environ)
+            self.assertEqual(r_bad.returncode, 1)
+            self.assertNotIn('Traceback', r_bad.stderr)
+            if '--auto' not in args:
+                self.assertEqual(len(r_bad.stdout.strip().splitlines()), 1)
+                self.assertIn('花名册', r_bad.stdout)
+        self.assertTrue(resume._state_file().exists())
+
 
 class MaybeStart(Case):
     def setUp(self):
@@ -1020,3 +1049,26 @@ class MaybeStart(Case):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             self.assertFalse(resume.maybe_start(now=time.time()))
         self.assertFalse((self.fakedir / 'resume_ran').exists())
+
+    def test_b19_future_timestamps_do_not_block_resume(self):
+        now = 100000.0
+        with mock.patch.object(resume.ext, 'start_detached', return_value=True) as start:
+            self.assertTrue(resume.maybe_start(now=now + 3600))
+            self.assertTrue(resume.maybe_start(now=now))
+        self.assertEqual(start.call_count, 2)
+        # resume.run 未来 woken 时间戳（时钟回拨）不应永久压住自动续接
+        r_case = Run('test_log_written')
+        r_case.setUp()
+        self.addCleanup(r_case.tearDown)
+        r_case.set_usage(0, time.time() + 3600)
+        st = resume.load_state(time.time())
+        st['woken'] = {'p1': time.time() + 7200}
+        resume.save_state(st)
+        resume.run('auto')
+        self.assertEqual(len(r_case.resume_calls()), 1)
+        # wake_one 未来 switched_at（时钟回拨）不应永久按「刚切组织」跳过
+        r_case.reset_calls()
+        r_case.write_transcript([wrap(u='w_future')])
+        r_case.fake('ps.txt', '/x/claude attach %s\n' % r_case.job)
+        res, _ = resume.wake_one(roster.by_id(roster.load(), 'p1'), even_attached=True, switched_at=time.time() + 7200)
+        self.assertEqual(res, 'woke')

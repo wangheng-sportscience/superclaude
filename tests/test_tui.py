@@ -81,15 +81,17 @@ class TestTui(Case):
         d = paths.reports_dir('app'); d.mkdir(parents=True, exist_ok=True)
         (d / '20261126-202500.md').write_text('等回答\n要你定一件事。\n', encoding='utf-8')
         tui.refresh(self.st)
-        self.assertEqual(self.st.rows[0]['right'], '等你回话 1')
-        self.assertEqual(tui.on_event(self.st, ('click', 30, 1)), [('goto', '_outside')])   # 点右上角的「等你回话 N」：去看等你的事
+        self.assertEqual(self.st.rows[1]['right'], '等你回话 1')
+        self.assertEqual(tui.on_event(self.st, ('click', 30, 1)), [('focus',)])              # 顶上留白的空行
+        self.assertEqual(tui.on_event(self.st, ('click', 30, 2)), [('goto', '_outside')])   # 点右上角的「等你回话 N」：去看等你的事
 
     def test_click_person_goes_there(self):
         self.assertEqual(tui.on_event(self.st, ('click', 5, self.row_y('iOS'))), [('goto', 'app-ios')])
         # M8：点到部门行、空行、表头、屏幕下面没内容的地方，不换页，但焦点还给右边的对话位
         self.assertEqual(tui.on_event(self.st, ('click', 5, self.row_y('App 开发部'))), [('focus',)])
         self.assertEqual(tui.on_event(self.st, ('click', 5, self.row_y('App 开发部') - 1)), [('focus',)])   # 空行
-        self.assertEqual(tui.on_event(self.st, ('click', 5, 1)), [('focus',)])                           # 表头
+        self.assertEqual(tui.on_event(self.st, ('click', 5, 1)), [('focus',)])                           # 顶部空行
+        self.assertEqual(tui.on_event(self.st, ('click', 5, 2)), [('focus',)])                           # 表头
         self.assertEqual(tui.on_event(self.st, ('click', 5, 999)), [('focus',)])
         self.assertEqual(tui.on_event(self.st, ('click', 5, self.row_y('＋ 加人、改任务栏：跟总裁办公室说'))), [('goto', 'zongkong')])
 
@@ -193,10 +195,10 @@ class TestTui(Case):
         self.assertGreater(self.st.top, 0)
 
     def test_scroll_to_me_in_a_short_window(self):
-        st = tui.State(me='kimi', size=(60, 8)); tui.refresh(st)
+        st = tui.State(me='agy', size=(60, 8)); tui.refresh(st)
         tui.scroll_to_me(st)
         _, win = render.window(st.rows, st.top, 8 - tui.bottom_height(8))
-        self.assertIn('kimi', [r.get('pid') for i, r in win if i is not None])
+        self.assertIn('agy', [r.get('pid') for i, r in win if i is not None])
 
     def test_bottom_height_and_visible_rows(self):
         self.assertEqual((tui.bottom_height(23), tui.bottom_height(24)), (3, 7))
@@ -217,6 +219,80 @@ class TestTui(Case):
                     lines = tui.bottom_lines(self.st, 36, h, 1000)
                 self.assertEqual(len(lines), tui.bottom_height(h))
                 self.assertTrue(all(render.dw(render.plain(line)) in (0, 36) for line in lines))
+
+    def test_bottom_lines_swap_pools_in_agy_mode_and_stay_identical_in_claude_mode(self):
+        now = 1797400000.0
+        r5 = now + 3600
+        rw = now + 4 * 86400
+        expect_date = time.strftime('%m-%d', time.localtime(rw))
+        paths.usage_file().write_text(json.dumps({'rate_limits': {
+            'five_hour': {'used_percentage': 96, 'resets_at': r5},
+            'seven_day': {'used_percentage': 82, 'resets_at': rw},
+        }}), encoding='utf-8')
+        paths.cache_dir().mkdir(parents=True, exist_ok=True)
+        paths.agy_usage_file().write_text(json.dumps({
+            'fetched_at': now - 20,
+            'usage': {
+                'gemini': {
+                    'five_hour': {'percent': 18, 'reset': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now + 2400))},
+                    'weekly': {'percent': 35, 'reset': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now + 2 * 86400))},
+                },
+                '3p': {
+                    'five_hour': {'percent': 7, 'reset': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now + 2400))},
+                    'weekly': {'percent': 50, 'reset': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now + 2 * 86400))},
+                },
+            },
+        }), encoding='utf-8')
+
+        # 1. Claude 模式下 bottom_lines 输出与直接拼 claude_lines + helper_lines 逐字一致
+        self.st.top_engine = 'Claude'
+        for both in (False, True):
+            self.put_orgs(both=both)
+            cached = tui.org.cached()
+            want = (render.claude_lines(render.read_limits(), 36, now, tui.bottom_notice(self.st, now=now), cached)
+                    + render.helper_lines(render.read_helper_limits(now), 36, now))
+            got = tui.bottom_lines(self.st, 36, 30, now, org_state=cached)
+            self.assertEqual(got, want)
+
+        # 2. Agy 模式下换位：上方是 agy 桶进度条，下方是两个 Claude 号和 Grok；行数严格等于 bottom_height
+        self.st.top_engine = 'Agy'
+        for both, h in ((False, 23), (False, 24), (True, 23), (True, 24)):
+            self.put_orgs(both=both)
+            for width in (20, 24, 30, 36, 44):
+                with self.subTest(both=both, h=h, width=width):
+                    lines = tui.bottom_lines(self.st, width, h, now)
+                    self.assertEqual(len(lines), tui.bottom_height(h))
+                    self.assertEqual([render.dw(render.plain(x)) for x in lines], [width] * len(lines))
+
+        # 下方：两个 Claude 号各占一行（名字 5h 周 几号重置），再一行 Grok
+        self.put_orgs(both=True)
+        agy_screen = [render.plain(x) for x in tui.bottom_lines(self.st, 36, 30, now)]
+        self.assertEqual(len(agy_screen), tui.bottom_height(30))
+        self.assertEqual(agy_screen[0].strip(), 'agy · Gemini')
+        self.assertIn('18%', agy_screen[1]); self.assertIn('40m', agy_screen[1])
+        self.assertIn('35%', agy_screen[2]); self.assertIn('2d0h', agy_screen[2])
+        cur, other, grok = agy_screen[5], agy_screen[6], agy_screen[7]
+        self.assertTrue(cur.lstrip().startswith('乙组织'), cur)
+        self.assertIn('96%', cur); self.assertIn('82%', cur); self.assertIn(expect_date, cur)
+        self.assertTrue(other.lstrip().startswith('甲组织'), other)
+        self.assertIn('0%', other); self.assertNotIn('100%', other)    # 甲组织的重置时刻 900 早已过去，归 0%
+        self.assertTrue(grok.lstrip().startswith('Grok'), grok)
+        self.assertEqual(render.dw(cur[:cur.index('Wk')]), render.dw(other[:other.index('Wk')]))   # 两个号的周额度对齐成一列（按显示列）
+
+        # 只有一个号：上方照样有另一个桶那行，下方是这个号和 Grok
+        self.put_orgs(both=False)
+        one = [render.plain(x) for x in tui.bottom_lines(self.st, 36, 30, now)]
+        self.assertEqual(len(one), tui.bottom_height(30))
+        self.assertTrue(one[3].lstrip().startswith('3P'), one[3])
+        self.assertTrue(one[5].lstrip().startswith('乙组织'), one[5])
+        self.assertTrue(one[6].lstrip().startswith('Grok'), one[6])
+
+        # 3. 没有 agy 数据时不抛异常，且宽度照样精确
+        paths.agy_usage_file().unlink()
+        no_data_lines = tui.bottom_lines(self.st, 36, 30, now)
+        self.assertEqual(len(no_data_lines), tui.bottom_height(30))
+        self.assertEqual([render.dw(render.plain(x)) for x in no_data_lines], [36] * len(no_data_lines))
+        self.assertIn('暂无数据', render.plain(no_data_lines[1]))
 
     def transcript(self, *recs):
         d = paths.projects_dir() / '-Users-x'; d.mkdir(parents=True, exist_ok=True)
@@ -262,3 +338,105 @@ class TestTui(Case):
                     self.fail('窗口里没有人')
                 # 底部额度区的点击不换页
                 self.assertEqual(tui.on_event(st, ('click', 5, h)), [('focus',)])
+
+    def test_b12_b13_run_handles_read_oserror_and_restores_tty_when_write_or_flush_fails(self):
+        import signal
+        for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGWINCH):
+            self.addCleanup(signal.signal, sig, signal.getsignal(sig))
+
+        for fail_step in ('write', 'flush'):
+            with self.subTest(fail_step=fail_step):
+                fake_in = mock.Mock()
+                fake_in.fileno.return_value = 9
+                fake_out = mock.Mock()
+                fake_out.fileno.return_value = 10
+
+                def on_write(s):
+                    if fail_step == 'write' and '\x1b[?1000l' in s:
+                        raise OSError(5, 'EIO on exit write')
+
+                state_box = {'exiting': False}
+
+                def on_flush():
+                    if fail_step == 'flush' and state_box['exiting']:
+                        raise OSError(5, 'EIO on exit flush')
+
+                def on_read(fd, n):
+                    state_box['exiting'] = True
+                    raise OSError(5, 'EIO on pty close')
+
+                fake_out.write.side_effect = on_write
+                fake_out.flush.side_effect = on_flush
+                with mock.patch.object(tui.sys, 'stdin', fake_in), \
+                        mock.patch.object(tui.sys, 'stdout', fake_out), \
+                        mock.patch.object(tui.termios, 'tcgetattr', return_value=['orig']), \
+                        mock.patch.object(tui.termios, 'tcsetattr') as tcset, \
+                        mock.patch.object(tui.tty, 'setraw'), \
+                        mock.patch.object(tui.threading, 'Thread', return_value=mock.Mock()), \
+                        mock.patch.object(tui.select, 'select', return_value=([9], [], [])), \
+                        mock.patch.object(tui.os, 'read', side_effect=on_read):
+                    tui.run('app')
+                tcset.assert_called_once_with(9, tui.termios.TCSADRAIN, ['orig'])
+
+    def test_b16_first_refresh_uses_dedicated_boolean_not_mtime(self):
+        from company import takeover
+        takeover.write_result('agy', 0, '旧结果', now=0.0)
+        good_roster = paths.roster_file().read_text(encoding='utf-8')
+        paths.roster_file().write_text('{坏的', encoding='utf-8')
+        st = tui.State(me='app', size=(36, 40))
+        tui.refresh(st)
+        self.assertIsNone(st.mtime)
+        takeover.write_result('agy', 1, '新接替失败原因', now=100.0)
+        paths.roster_file().write_text(good_roster, encoding='utf-8')
+        tui.refresh(st)
+        self.assertIn('新接替失败原因', st.notice)
+
+    def test_r1_9_run_returns_cleanly_on_entry_draw_or_spin_write_errors(self):
+        import signal
+        for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGWINCH):
+            self.addCleanup(signal.signal, sig, signal.getsignal(sig))
+        app_sid = roster.by_id(roster.load(), 'app')['sid']
+        self.fake('agents.json', json.dumps([
+            {'kind': 'background', 'id': 'jobapp09', 'sessionId': app_sid, 'status': 'busy', 'pid': 309},
+        ]))
+        (paths.cache_dir() / 'status.json').unlink(missing_ok=True)
+
+        for err_cls in (lambda: OSError(5, 'EIO'), lambda: ValueError('closed file')):
+            for phase in ('entry', 'draw_write', 'draw_flush', 'spin_write', 'spin_flush'):
+                with self.subTest(err=err_cls().__class__.__name__, phase=phase):
+                    fake_in = mock.Mock()
+                    fake_in.fileno.return_value = 9
+                    fake_out = mock.Mock()
+                    fake_out.fileno.return_value = 10
+                    counts = {'writes': 0, 'flushes': 0}
+
+                    def on_write(s, phase=phase, err_cls=err_cls, counts=counts):
+                        if '\x1b[?1000l' in s:
+                            return
+                        counts['writes'] += 1
+                        if phase == 'entry' and counts['writes'] == 1:
+                            raise err_cls()
+                        if phase == 'draw_write' and counts['writes'] == 2:
+                            raise err_cls()
+                        if phase == 'spin_write' and counts['writes'] == 3:
+                            raise err_cls()
+
+                    def on_flush(phase=phase, err_cls=err_cls, counts=counts):
+                        counts['flushes'] += 1
+                        if phase == 'draw_flush' and counts['flushes'] == 1:
+                            raise err_cls()
+                        if phase == 'spin_flush' and counts['flushes'] == 2:
+                            raise err_cls()
+
+                    fake_out.write.side_effect = on_write
+                    fake_out.flush.side_effect = on_flush
+                    with mock.patch.object(tui.sys, 'stdin', fake_in), \
+                            mock.patch.object(tui.sys, 'stdout', fake_out), \
+                            mock.patch.object(tui.termios, 'tcgetattr', return_value=['orig']), \
+                            mock.patch.object(tui.termios, 'tcsetattr') as tcset, \
+                            mock.patch.object(tui.tty, 'setraw'), \
+                            mock.patch.object(tui.threading, 'Thread', return_value=mock.Mock()), \
+                            mock.patch.object(tui.select, 'select', return_value=([], [], [])):
+                        self.assertIsNone(tui.run('app'))
+                    tcset.assert_called_once_with(9, tui.termios.TCSADRAIN, ['orig'])
+

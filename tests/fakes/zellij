@@ -40,8 +40,10 @@ if args[:1] == ['action']:
         print(json.dumps([{'name': n, 'active': n == active, 'tab_id': i}
                           for i, n in enumerate(read('tabs.txt').splitlines()) if n], ensure_ascii=False))
     elif act == 'new-tab' and '--name' in rest:
+        tid = len(read('tabs.txt').splitlines())
         with open(d / 'tabs.txt', 'a', encoding='utf-8') as f:
             f.write(rest[rest.index('--name') + 1] + '\n')
+        print(tid)
     elif act == 'close-tab' and '--tab-id' in rest:
         tid = int(rest[rest.index('--tab-id') + 1])
         close(lambda i, n: i == tid)

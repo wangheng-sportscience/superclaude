@@ -454,7 +454,11 @@ def deliver(now=None):
         if now - max(_ts(item['answer']) for item, _ in pairs) < QUIET:
             continue
         person = roster.by_id(doc, pid)
-        if not person or person.get('archived') or not person.get('sid') or resume.limit_event(person['sid']):
+        if not person or person.get('archived'):
+            continue
+        if person.get('engine') == 'Agy' or roster.target_engine(doc, person) == 'Agy':
+            continue
+        if not person.get('sid') or resume.limit_event(person['sid']):
             continue
         if (call.history_tokens(person) or 0) > card.HANDOFF_AT:
             continue   # 该换班的长会话不戳（每戳一次都带着全部历史跑一轮）：换班后新会话开工会自己 answers 取

@@ -3,10 +3,11 @@
 import fcntl
 import json
 import textwrap
+import time
 
 from . import ext, paths
 
-SIDE = 36              # 任务栏窗格里面能画的列数；布局里 size 写 SIDE + 2，左右边框各占一列
+SIDE = 36              # 任务栏窗格里面能画的列数；无边框布局里 size 写 SIDE + 1（中间竖分隔线占 1 列）
 OUTSIDE = '_outside'   # 花名册以外的会话那一页，不在花名册里
 HOME = 'zongkong'      # 所在的那页被关掉了，就回总裁办公室
 
@@ -21,7 +22,7 @@ def _panes(pid):
             '    pane focus=true name="" command="/usr/bin/python3" {\n'
             '        args %s "pane" %s\n'
             '    }\n'
-            '}\n') % (SIDE + 2, cmd, q(pid), cmd, q(pid))
+            '}\n') % (SIDE + 1, cmd, q(pid), cmd, q(pid))
 
 
 def tab_kdl(pid) -> str:
@@ -57,7 +58,10 @@ def sync_tabs(people, gone=()) -> tuple:
         closed = []
         try:
             for pid in added:
-                ext.zj('new-tab', '--name', pid, '--layout-string', tab_kdl(pid))
+                if not ext.zj('new-tab', '--name', pid, '--layout-string', tab_kdl(pid)).strip():
+                    deadline = time.monotonic() + 10   # zellij 0.44.3 高负载下 new-tab 超 1 秒先空手返回，等它真正落完页再切回原页
+                    while time.monotonic() < deadline and not any(n == pid and a for n, a, _ in ext.tabs()):
+                        time.sleep(0.2)
             for name, tid in closing:   # 按编号关：不用先切过去，切换没成功也不会关错页
                 ext.zj('close-tab', '--tab-id', str(tid))
                 closed.append(name)

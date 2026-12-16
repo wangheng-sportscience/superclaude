@@ -1,6 +1,9 @@
 """Claude 当前组织、组织切换观测和各组织自己的额度快照。"""
+import fcntl
 import json
+import re
 import os
+import time
 
 from . import paths
 
@@ -19,7 +22,8 @@ def current():
         uuid, name, kind = (account[key] for key in keys)
         if not isinstance(uuid, str) or not uuid.strip() or not isinstance(name, str) or not isinstance(kind, str):
             return None
-        return {'uuid': uuid, 'name': name, 'type': kind}
+        tier = account.get('userRateLimitTier')   # 如 default_claude_max_5x：额度区据此写「Max×5」
+        return {'uuid': uuid, 'name': name, 'type': kind, **({'tier': tier} if isinstance(tier, str) else {})}
     except Exception:
         return None
 
@@ -40,6 +44,41 @@ def _pair(value):
     return list(value) if isinstance(value, (list, tuple)) and len(value) == 2 else [None, None]
 
 
+def merge_pool(prev, cur, now):
+    p_pct, p_rst = (_number(x) for x in _pair(prev))
+    c_pct, c_rst = (_number(x) for x in _pair(cur))
+    if type(now) in (int, float) and p_rst is not None and now > p_rst:
+        p_pct, p_rst = None, None
+    if c_pct is None:
+        return [p_pct, p_rst] if p_rst is not None else [None, None]
+    if p_rst is not None and c_rst is not None and c_rst > p_rst + 60:   # 重置时刻明显更晚：换了新窗口（如官方提前重置），不拿旧高水位压
+        return [c_pct, c_rst]
+    if p_pct is None or p_rst is None or (type(now) in (int, float) and c_rst is not None and now > c_rst):
+        return [c_pct, c_rst]
+    if p_pct > c_pct:
+        return [p_pct, p_rst]
+    return [c_pct, c_rst if c_rst is not None else p_rst]
+
+
+def effective_limits(limits, state, now):
+    base = {'five': (None, None), 'week': (None, None), 'age': None, 'mtime': None}
+    limits = dict(base, **limits) if isinstance(limits, dict) else base
+    state = cached() if state is None else state
+    if not isinstance(state, dict) or not isinstance(state.get('uuid'), str):
+        return limits
+    orgs = state.get('orgs')
+    entry = orgs.get(state['uuid']) if isinstance(orgs, dict) else None
+    if not isinstance(entry, dict):
+        return limits
+    switched, seen, mtime = _number(state.get('switched_at')), _number(entry.get('seen_at')), _number(limits.get('mtime'))
+    if switched is not None and ((mtime is not None and mtime <= switched) or (seen is None or seen < switched)):
+        return limits
+    out = dict(limits)
+    out['five'] = tuple(merge_pool(entry.get('five'), limits.get('five'), now))
+    out['week'] = tuple(merge_pool(entry.get('week'), limits.get('week'), now))
+    return out
+
+
 def _write(state):
     path = paths.org_state_file()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -55,7 +94,29 @@ def _write(state):
         raise
 
 
+LOCK_WAIT = 1.0   # 秒：拿锁的进程卡住时最多等这么久，到点只读不写，别把任务栏刷新挂住
+
+
 def observe(now, limits):
+    try:
+        lock = paths.cache_dir() / 'claude-orgs.lock'
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        with open(str(lock), 'w') as f:
+            end = time.monotonic() + LOCK_WAIT
+            while True:   # 每个任务栏都来读改写：排队，拿到锁再读缓存，免得互相盖掉
+                try:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:   # 只有「别人占着」才等；flock 本身坏了走下面的 except，马上返回
+                    if time.monotonic() >= end:
+                        return cached()
+                    time.sleep(0.02)
+            return _observe(now, limits)
+    except Exception:
+        return cached()
+
+
+def _observe(now, limits):
     state = cached()
     try:
         info = current()
@@ -75,6 +136,8 @@ def observe(now, limits):
         entry = orgs.get(info['uuid'])
         entry = dict(entry) if isinstance(entry, dict) else {}
         entry.update({'name': info['name'], 'type': info['type']})
+        if info.get('tier'):
+            entry['tier'] = info['tier']
         entry.setdefault('five', [None, None])
         entry.setdefault('week', [None, None])
         entry.setdefault('seen_at', None)
@@ -85,7 +148,11 @@ def observe(now, limits):
             mtime = now - age
         switched_at = out.get('switched_at')
         if switched_at is None or (mtime is not None and mtime > switched_at):
-            entry.update({'five': _pair(limits.get('five')), 'week': _pair(limits.get('week')), 'seen_at': now})
+            entry.update({
+                'five': merge_pool(entry.get('five'), limits.get('five'), now),
+                'week': merge_pool(entry.get('week'), limits.get('week'), now),
+                'seen_at': now,
+            })
         orgs[info['uuid']] = entry
         out['orgs'] = orgs
         _write(out)
@@ -98,8 +165,12 @@ def label(info, width):
     info = info if isinstance(info, dict) else {}
     name = info.get('name') if isinstance(info.get('name'), str) else ''
     kind = info.get('type')
+    m = re.search(r'max_(\d+)x', str(info.get('tier') or ''))
+    mult = ' Max×' + m.group(1) if m else ''   # 老板 12-17：「团队 Max×5」「个人 Max×20」，倍数取自登录信息里的额度档位
     if '@' in name:
-        text = '个人 Max' if kind == 'claude_max' else '个人 Pro' if kind == 'claude_pro' else '个人'
+        text = '个人' + (mult or (' Max' if kind == 'claude_max' else ' Pro' if kind == 'claude_pro' else ''))
+    elif kind == 'claude_team':
+        text = '团队' + mult   # ponytail: 两个同档位的团队号会同名，真有了再区分
     else:
         text = name
     from . import render

@@ -2,6 +2,7 @@
 import fcntl
 import itertools
 import json
+import math
 import os
 import re
 import tempfile
@@ -12,7 +13,16 @@ from typing import Optional
 from . import paths
 
 ROLES = ('console', 'leader', 'staff', 'helper')
+STAFF_ENGINES = ('Claude', 'Agy')
 DEFAULT_MODEL = {'console': 'claude-fable-5-2', 'leader': 'claude-fable-5-2', 'staff': 'sonnet'}
+
+
+def caller_sid() -> Optional[str]:
+    return os.environ.get('CLAUDE_CODE_SESSION_ID') or os.environ.get('ANTIGRAVITY_CONVERSATION_ID')
+
+
+def caller_is_agy() -> bool:
+    return bool(os.environ.get('ANTIGRAVITY_CONVERSATION_ID') and not os.environ.get('CLAUDE_CODE_SESSION_ID'))
 _SID = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
 
 
@@ -62,10 +72,14 @@ def _atomic_write(path, text: str) -> None:
 def validate(doc) -> None:
     if not isinstance(doc, dict) or not isinstance(doc.get('depts'), list) or not isinstance(doc.get('people'), list):
         raise RosterError('花名册：格式不对，需要 depts 和 people 两个列表')
+    if 'engine' in doc and doc['engine'] not in STAFF_ENGINES:
+        raise RosterError('花名册：顶层 engine 只认 Claude 或 Agy：%r' % (doc['engine'],))
     depts = []
     for d in doc['depts']:
         if not isinstance(d, dict) or not d.get('name'):
             raise RosterError('花名册：部门缺名字')
+        if 'engine' in d and d['engine'] not in STAFF_ENGINES:
+            raise RosterError('花名册：部门 %s 的 engine 只认 Claude 或 Agy：%r' % (d['name'], d['engine']))
         depts.append(d['name'])
     ids, names, sids = set(), set(), set()
     for p in doc['people']:
@@ -95,11 +109,21 @@ def validate(doc) -> None:
             sids.add(p['sid'])
         if p['role'] == 'helper' and p.get('engine') == 'Claude':
             raise RosterError('花名册：外包 Agent 不能是 Claude：%s' % pid)
+        if 'old_sids' in p and (not isinstance(p['old_sids'], list) or any(not isinstance(x, str) for x in p['old_sids'])):
+            raise RosterError('花名册：%s 的 old_sids 要是字符串列表' % pid)
+        if 'expect_at' in p and (type(p['expect_at']) not in (int, float) or not math.isfinite(p['expect_at'])):
+            raise RosterError('花名册：%s 的 expect_at 要是数字' % pid)
+    if 'archived' in doc and not isinstance(doc['archived'], list):
+        raise RosterError('花名册：archived 要是列表')
     for a in doc.get('archived', []):   # 收工的人：条目和 people 一样，编号不能和在岗的重复
         if not isinstance(a, dict) or not isinstance(a.get('id'), str) or not a['id']:
             raise RosterError('花名册：archived 里的条目要有编号')
         if a['id'] in ids:
             raise RosterError('花名册：收工的人和在岗的编号重复：%s' % a['id'])
+        if 'old_sids' in a and (not isinstance(a['old_sids'], list) or any(not isinstance(x, str) for x in a['old_sids'])):
+            raise RosterError('花名册：%s 的 old_sids 要是字符串列表' % a['id'])
+        if 'expect_at' in a and (type(a['expect_at']) not in (int, float) or not math.isfinite(a['expect_at'])):
+            raise RosterError('花名册：%s 的 expect_at 要是数字' % a['id'])
         ids.add(a['id'])
 
 
@@ -177,6 +201,19 @@ def title(p) -> str:
     return '%s · %s' % (p['dept'], p['name']) if p.get('dept') else p['name']
 
 
+def target_engine(doc, person) -> str:
+    """这个人现在该用哪家：外包不归它管；所在部门有 engine 听部门的，否则听顶层 engine，都没有就是 Claude。"""
+    if person.get('role') == 'helper':
+        return person.get('engine', '')
+    dept = person.get('dept') or ''
+    if dept:
+        d = next((x for x in doc.get('depts', ()) if isinstance(x, dict) and x.get('name') == dept), None)
+        if d and d.get('engine') in STAFF_ENGINES:
+            return d['engine']
+    top = doc.get('engine') if isinstance(doc, dict) else None
+    return top if top in STAFF_ENGINES else 'Claude'
+
+
 def add_staff(doc, dept, name) -> dict:
     if dept not in [d['name'] for d in doc['depts']]:
         raise RosterError('花名册：没有这个部门：%s' % dept)
@@ -195,8 +232,10 @@ def add_staff(doc, dept, name) -> dict:
     # 删掉的人留下的岗位文件、汇报目录还在：那个编号也算用过，免得新人读到老人的岗位文件、任务栏显示老人的汇报
     taken = lambda pid: pid in used or paths.post_file(pid).exists() or paths.reports_dir(pid).exists()
     n = next(i for i in itertools.count(2) if not taken('%s-%d' % (leader['id'], i)))
-    p = {'id': '%s-%d' % (leader['id'], n), 'dept': dept, 'name': name, 'role': 'staff',
-         'engine': 'Claude', 'model': DEFAULT_MODEL['staff'], 'effort': 'high'}
+    eng = target_engine(doc, {'role': 'staff', 'dept': dept})
+    p = {'id': '%s-%d' % (leader['id'], n), 'dept': dept, 'name': name, 'role': 'staff', 'engine': eng}
+    if eng == 'Claude':
+        p.update({'model': DEFAULT_MODEL['staff'], 'effort': 'high'})
     doc['people'].append(p)
     return p
 
@@ -223,3 +262,22 @@ def set_session(doc, pid, session, sid) -> None:
     if p.get('sid') and p['sid'] != sid:
         p.setdefault('old_sids', []).append(p['sid'])
     p['session'], p['sid'] = session, sid
+
+
+def uses_agy(doc) -> bool:
+    """顶层、任一部门或任一非外包人员用着 Agy。"""
+    return (doc.get('engine') == 'Agy' or any(isinstance(d, dict) and d.get('engine') == 'Agy' for d in doc.get('depts', ()))
+            or any(p.get('role') != 'helper' and p.get('engine') == 'Agy' for p in doc.get('people', ())))
+
+
+def set_agy_sid(doc, pid, sid: Optional[str]) -> None:
+    p = by_id(doc, pid)
+    if not p:
+        raise RosterError('花名册：没有这个编号：%s' % pid)
+    if p.get('sid') and p['sid'] != sid:
+        p.setdefault('old_sids', []).append(p['sid'])
+    p.pop('session', None)
+    if sid:
+        p['sid'] = sid
+    else:
+        p.pop('sid', None)

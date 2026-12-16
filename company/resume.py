@@ -178,7 +178,7 @@ def limit_event(sid) -> Optional[dict]:
                     event['text'] = text
                 return event
             ran = ran or _real_reply(rec)
-        except (ValueError, KeyError, TypeError, AttributeError):
+        except (ValueError, RecursionError, KeyError, TypeError, AttributeError):
             continue   # 半截的或别种记录
         if kind:       # release / human：已经恢复
             return None
@@ -245,6 +245,8 @@ def pending(doc, state, retry_failed, now=None) -> list:
     now = time.time() if now is None else now
     out = []
     for p in roster.people(doc):
+        if p.get('engine', 'Claude') != 'Claude' or roster.target_engine(doc, p) != 'Claude':
+            continue
         sid = p.get('sid')
         if not sid or p.get('archived'):
             continue
@@ -320,7 +322,7 @@ def wake_one(person: dict, even_attached=False, switched_at=None) -> tuple:
         attached = ext.attached(job, name, sid)
         if attached is None:
             return 'skip', '查不到有没有人接着'
-        if attached and switched_at is not None and time.time() - switched_at < 120:
+        if attached and switched_at is not None and 0 <= time.time() - switched_at < 120:
             return 'skip', '刚切组织，给接着窗口的人留两分钟'
         if attached and not even_attached:
             return 'skip', '有人接着'
@@ -412,7 +414,16 @@ def run(mode: str) -> tuple:
             except Exception:   # 送回话出什么事都不能连累续接
                 pass
         state = load_state(time.time(), save=locked)
-        doc = roster.load()
+        try:
+            doc = roster.load()
+        except (RecursionError,) + roster.LOAD_ERRORS as e:
+            if locked:
+                try:
+                    save_state(state)
+                except OSError:
+                    pass
+            raw = str(e) if isinstance(e, roster.RosterError) else ('花名册读不了：%s' % e)
+            return 1, [' '.join(raw.splitlines())]
         items = pending(doc, state, retry_failed=(mode != 'auto'))
         if mode == 'list':
             lines = []
@@ -457,7 +468,7 @@ def run(mode: str) -> tuple:
             tries = streak.get(person['id']) if type(streak.get(person['id'])) is int else 0
             # 探测说通了、叫起来却次次又撞上（一种地址通一种不通）：间隔翻倍，别没完没了每五分钟停一次叫一次
             cooldown = NET_COOLDOWN * 2 ** max(0, min(tries, NET_BACKOFF + 1) - 1) if net else WAKE_COOLDOWN
-            if mode == 'auto' and not switched and now - last < cooldown:
+            if mode == 'auto' and not switched and 0 <= now - last < cooldown:
                 continue   # 自动叫过不到半小时又到限：多半是报错写法认不出，别每分钟另起一份新会话；连接报错从五分钟起
             due = _due(event, limits)
             even_attached = mode == 'now' or switched or (due is not None and due <= now)
@@ -480,7 +491,10 @@ def run(mode: str) -> tuple:
                 if result == 'woke':
                     detail = '叫醒了，接着干'
             lines.append('「%s」：%s' % (roster.title(person), detail))
-            _write_log(person, detail)
+            try:
+                _write_log(person, detail)
+            except OSError as e:
+                lines.append('续接日志写不了：%s' % ' '.join(str(e).splitlines()))
         save_state(state)
         return (1 if failed else 0), lines
 
@@ -495,7 +509,7 @@ def maybe_start(now=None) -> bool:
         with open(str(lock), 'a') as f:
             fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
             try:
-                if now - stamp.stat().st_mtime < INTERVAL:
+                if 0 <= now - stamp.stat().st_mtime < INTERVAL:
                     return False
             except OSError:
                 pass
@@ -503,6 +517,6 @@ def maybe_start(now=None) -> bool:
             argv = shlex.split(command) if command else [sys.executable, str(paths.repo() / 'bin' / 'superclaude'), '续接', '--auto']
             stamp.touch(exist_ok=True)
             os.utime(str(stamp), (now, now))
-            return bool(argv) and ext.start_detached(argv)
+            return bool(argv and ext.start_detached(argv))
     except (OSError, ValueError):
         return False

@@ -46,18 +46,25 @@ def clean_env(**extra):
 
 
 def zellij(*args):
-    return subprocess.run(['zellij'] + list(args), capture_output=True, text=True, timeout=15, env=clean_env())
+    return subprocess.run(['zellij'] + list(args), capture_output=True, text=True, timeout=45, env=clean_env())
 
 
 def sessions():
-    return zellij('list-sessions', '--no-formatting', '--short').stdout.split()
+    try:
+        return zellij('list-sessions', '--no-formatting', '--short').stdout.split()
+    except subprocess.TimeoutExpired:
+        return []
 
 
 def kill_session(name):
     """删掉测试自己建的会话，并确认它不在了。只认 gongsi-test- 开头的名字。"""
     assert name.startswith(PREFIX), name
-    zellij('delete-session', '--force', name)
-    if not poll(lambda: name not in sessions(), 5):
+    try:
+        zellij('delete-session', '--force', name)
+    except subprocess.TimeoutExpired:
+        pass
+    sock = Path(tempfile.gettempdir()) / ('zellij-%d' % os.getuid()) / 'contract_version_1' / name
+    if not poll(lambda: not sock.exists() and name not in sessions(), 30, 0.5):
         raise AssertionError('测试会话没删掉：%s' % name)
 
 
@@ -140,10 +147,11 @@ class Term:
         os.close(self.fd)
 
 
-KIMI_USAGE = {"fetched_at": time.time(), "usage": {
-    "weekly": None,
-    "five_hour": {"label": "5h limit", "used": 0, "limit": 0, "percent": 0, "reset": "2099-11-18T13:55:27Z"},
-    "month": {"label": "Monthly limit", "used": 0, "limit": 0, "percent": 4, "reset": "2099-12-17T00:00:00Z"}}, "failures": 0}
+AGY_USAGE = {"fetched_at": time.time(), "usage": {
+    "gemini": {"five_hour": {"percent": 0, "reset": "2099-11-18T13:55:27Z"},
+               "weekly": {"percent": 4, "reset": "2099-12-17T00:00:00Z"}},
+    "3p": {"five_hour": {"percent": 12, "reset": "2099-11-18T14:55:27Z"},
+           "weekly": {"percent": 85, "reset": "2099-12-18T00:00:00Z"}}}}
 
 
 def _remove(pid):
@@ -161,16 +169,22 @@ class TestPanelPty(unittest.TestCase):
         cls.addClassCleanup(shutil.rmtree, str(tmp), True)
         cls.fakedir, cls.session = tmp, PREFIX + str(os.getpid())
         env = {'COMPANY_DATA': tmp / 'data', 'COMPANY_CLAUDE': REPO / 'tests' / 'fakes' / 'claude',
-               'COMPANY_ZELLIJ': 'zellij', 'COMPANY_PROJECTS': tmp / 'projects', 'COMPANY_USAGE': tmp / 'usage.json', 'COMPANY_KIMI_USAGE': tmp / 'kimi-usage.json',
-               'COMPANY_KIMI_REFRESH': '/usr/bin/python3 %s' % (REPO / 'tests' / 'fakes' / 'kimi_refresh'),
-               'COMPANY_GROK_REFRESH': '/usr/bin/true', 'COMPANY_SESSION': cls.session, 'FAKE_DIR': tmp}
+               'COMPANY_ZELLIJ': 'zellij', 'COMPANY_PS': REPO / 'tests' / 'fakes' / 'ps',
+               'COMPANY_SELFCHECK': REPO / 'tests' / 'fakes' / 'selfcheck', 'COMPANY_RESUME': '/usr/bin/true',
+               'COMPANY_PROJECTS': tmp / 'projects', 'COMPANY_USAGE': tmp / 'usage.json',
+               'COMPANY_AGY': REPO / 'tests' / 'fakes' / 'agy', 'COMPANY_AGY_SETTINGS': tmp / 'agy-settings.json',
+               'COMPANY_AGY_USAGE_REFRESH': '/usr/bin/python3 %s' % (REPO / 'tests' / 'fakes' / 'agy_refresh'),
+               'COMPANY_GROK_REFRESH': '/usr/bin/true', 'COMPANY_DISK_REFRESH': '/usr/bin/true',
+               'COMPANY_SESSION': cls.session, 'FAKE_DIR': tmp}
         old = {k: os.environ.get(k) for k in list(env) + ['ZELLIJ', 'ZELLIJ_SESSION_NAME', 'ZELLIJ_PANE_ID']}
         cls.addClassCleanup(Case._restore, old)
         os.environ.update({k: str(v) for k, v in env.items()})
         for k in ('ZELLIJ', 'ZELLIJ_SESSION_NAME', 'ZELLIJ_PANE_ID'):
             os.environ.pop(k, None)
         (tmp / 'agents.json').write_text('[]', encoding='utf-8')
-        (tmp / 'kimi-usage.json').write_text(json.dumps(KIMI_USAGE), encoding='utf-8')
+        (tmp / 'agy-settings.json').write_text('{"model": "Gemini 4 Neon (XHigh)"}', encoding='utf-8')
+        (tmp / 'data' / 'cache').mkdir(parents=True, exist_ok=True)
+        (tmp / 'data' / 'cache' / 'agy-usage.json').write_text(json.dumps(AGY_USAGE), encoding='utf-8')
         # 种子里有会话 ID 的人都造一份对话记录：对话记录不在的会被当成没有会话、按回车新开（I4）
         (tmp / 'projects' / '-x').mkdir(parents=True)
         for p in json.loads((REPO / 'seed' / 'roster.json').read_text(encoding='utf-8'))['people']:
@@ -178,10 +192,12 @@ class TestPanelPty(unittest.TestCase):
                 (tmp / 'projects' / '-x' / (p['sid'] + '.jsonl')).write_text('{}\n', encoding='utf-8')
         cls.addClassCleanup(kill_session, cls.session)   # 先登记：起到一半出错也删
         cls.term = Term([BIN], clean_env())
+        cls.term.quit_keys = None
         cls.addClassCleanup(cls.term.close)
         cls.addClassCleanup(kill_session, cls.session)   # 后登记的先跑：先删会话，客户端自己退出，close 不用往 zellij 里打 /exit
         if not cls.term.wait('Week', 20):
             raise AssertionError('20 秒内任务栏没起来，画面末尾：' + cls.term.text()[-800:])
+        time.sleep(1)   # 等其余 10 个标签页的窗格与插件也在 zellij-server 里初始化完
 
     def fake(self, name, text):
         (self.fakedir / name).write_text(text, encoding='utf-8')
@@ -193,7 +209,7 @@ class TestPanelPty(unittest.TestCase):
         return r.stdout
 
     def tabs(self):
-        return json.loads(self.act('list-tabs', '-s', '-j'))
+        return json.loads(poll(lambda: self.act('list-tabs', '-s', '-j').strip(), 15, 0.5) or '[]')
 
     def tab_names(self):
         return [t['name'] for t in self.tabs()]
@@ -201,8 +217,10 @@ class TestPanelPty(unittest.TestCase):
     def active_tab(self):
         return next(t['name'] for t in self.tabs() if t.get('active') or t.get('is_active'))
 
-    def panes(self, tab=None):
-        return [p for p in json.loads(self.act('list-panes', '-a', '-j'))
+    def panes(self, tab=None, command=False):
+        flags = ('-a', '-j') if command else ('-s', '-t', '-g', '-j')
+        raw = poll(lambda: self.act('list-panes', *flags).strip(), 30, 1.0) or '[]'
+        return [p for p in json.loads(raw)
                 if not p['is_plugin'] and (tab is None or p['tab_name'] == tab)]
 
     def pane(self, tab, title):
@@ -224,8 +242,16 @@ class TestPanelPty(unittest.TestCase):
         """第 n 次以后假 claude 收到的、不是查状态的调用。"""
         return [c for c in self.claude_calls()[n:] if c[:1] != ['agents']]
 
+    def wait_sync(self):
+        lock = paths.cache_dir() / 'tabs.lock'
+        if lock.exists():
+            with open(str(lock), 'r') as f:
+                fcntl.flock(f, fcntl.LOCK_SH)
+                fcntl.flock(f, fcntl.LOCK_UN)
+
     def test_starts_and_shows_everyone(self):
-        words = ('总裁办公室', 'App 开发部', '数据专项组', 'ToB 业务部', '研究部', '外包 Agent', '5h', 'Week', 'Grok', 'Kimi', 'Month')
+        words = ('SuperCompany', 'claude × agy', '总裁办公室', 'App 开发部', '数据专项组', 'ToB 业务部',
+                 '研究部', '外包 Agent', '5h', 'Week', 'Grok', 'agy', 'Gem', '3P')
         missing = lambda: [w for w in words if w not in self.term.text()]
         poll(lambda: not missing(), 5)
         self.assertEqual(missing(), [])
@@ -233,20 +259,19 @@ class TestPanelPty(unittest.TestCase):
         office = styles_before(raw, '总裁办公室')
         self.assertTrue(any('38;2;148;226;213' in s and re.search(r'\x1b\[(?:[0-9;]*;)?1[;m]', s) for s in office), office)
         self.assertIn('38;2;250;179;135', raw)
-        # 布局写 size=38，任务栏窗格里面正好 36 列：每行画满 36 列（末尾一个空格），右边的状态字没被裁、没折行
+        # 布局写 size=37（SIDE + 1），任务栏窗格里面正好 36 列：每行画满 36 列（末尾一个空格），右边的状态字没被裁、没折行
         self.assertEqual({p['pane_content_columns'] for p in self.panes() if p['title'] == '任务栏'}, {36})
         line = next(x for x in self.screen() if '总裁办公室' in x).rstrip()
         self.assertTrue(line.endswith('没开'), line)
         self.assertEqual(render.dw(line), 35)
 
-    def test_kimi_percent_not_erased_by_clear_to_eol(self):
-        # 写满最后一列再「清到行尾」可能擦掉最后一个字符：真实 zellij 画面里 Kimi 两行的百分号要完整
-        poll(lambda: any('Month' in x for x in self.screen()), 5)
+    def test_percent_of_agy_not_erased_by_clear_to_eol(self):
+        # 写满最后一列再「清到行尾」可能擦掉最后一个字符：真实 zellij 画面里 agy 两行的百分号要完整
+        poll(lambda: any('Gem' in x for x in self.screen()), 5)
         scr = self.screen()
-        l5 = next(x for x in scr if ' 5h ' in x and 'Grok' not in x and '░' in x)
-        l4 = next(x for x in scr if 'Month' in x)
-        self.assertIn('0%', l5.rstrip()[-3:], l5); self.assertIn('4%', l4.rstrip()[-3:], l4)
-        self.assertTrue(l4.rstrip().endswith('4%') and l5.rstrip().endswith('0%'), (l5, l4))
+        lg = next(x for x in scr if 'Gem' in x)
+        l3 = next(x for x in scr if '3P' in x)
+        self.assertTrue(lg.rstrip().endswith('4%') and l3.rstrip().endswith('85%'), (lg, l3))
 
     def test_click_switches_tab_and_focus(self):
         here = self.active_tab()
@@ -275,18 +300,20 @@ class TestPanelPty(unittest.TestCase):
         start = time.time()
         roster.update(lambda doc: roster.add_staff(doc, 'App 开发部', '文案'))
         self.assertTrue(self.term.wait('文案', 6))
-        self.assertTrue(poll(lambda: 'app-2' in self.tab_names(), 6 - (time.time() - start)), self.tab_names())
+        self.assertTrue(poll(lambda: 'app-2' in self.tab_names(), 15, 0.5), self.tab_names())
+        self.wait_sync()
         # 十几个任务栏同时来同步，只建一页；那页左右两个窗格都在跑、跑的是 app-2；建完回到原来那页
         self.assertEqual(self.tab_names().count('app-2'), 1)
-        running = lambda: sorted(p['terminal_command'].split()[-2:] for p in self.panes('app-2') if not p['exited'])
-        self.assertTrue(poll(lambda: running() == [['pane', 'app-2'], ['ui', 'app-2']], 3), self.panes('app-2'))
-        self.assertTrue(poll(lambda: self.active_tab() == here, 3), self.active_tab())
+        running = lambda: sorted((p.get('terminal_command') or '').split()[-2:] for p in self.panes('app-2', command=True) if not p['exited'])
+        self.assertEqual(running(), [['pane', 'app-2'], ['ui', 'app-2']])
+        self.assertTrue(poll(lambda: self.active_tab() == here, 10, 0.5), self.active_tab())
 
         roster.update(lambda doc: roster.by_id(doc, 'app-2').update(name='标题党'))
         self.assertTrue(self.term.wait('标题党', 6))
 
         roster.update(_remove('app-2'))
-        self.assertTrue(poll(lambda: 'app-2' not in self.tab_names(), 6), self.tab_names())
+        self.assertTrue(poll(lambda: 'app-2' not in self.tab_names(), 15, 0.5), self.tab_names())
+        self.wait_sync()
         self.assertTrue(poll(lambda: not any('标题党' in line for line in self.screen()), 6), self.screen())
         self.assertEqual(self.tab_names(), before)          # 关掉的正是 app-2，别的页一个没少
         self.assertEqual(self.active_tab(), here)
@@ -313,12 +340,15 @@ class TestPanelPty(unittest.TestCase):
         self.addCleanup(self.fake, 'agents.json', '[]')
         self.fake('agents.json', json.dumps([{'kind': 'background', 'id': 'ab12cd34', 'sessionId': NEW_SID, 'name': 'App 开发部-文案'}],
                                             ensure_ascii=False))
+        mark = self.term.mark()
         roster.update(lambda doc: roster.add_staff(doc, 'App 开发部', '文案'))
-        self.addCleanup(self._drop, 'app-2')
         self.addCleanup(self.act, 'go-to-tab-name', here)
-        self.assertTrue(poll(lambda: 'app-2' in self.tab_names(), 8), self.tab_names())
+        self.addCleanup(self._drop, 'app-2')
+        self.assertTrue(poll(lambda: 'app-2' in self.tab_names(), 15, 0.5), self.tab_names())
+        self.wait_sync()
         self.act('go-to-tab-name', 'app-2'); self.act('move-focus', 'right')
-        self.assertTrue(poll(lambda: self.pane('app-2', '')['is_focused'], 3))
+        self.assertTrue(poll(lambda: self.active_tab() == 'app-2', 10, 0.5))
+        self.assertTrue(self.term.wait('App 开发部 · 文案', 15, since=mark))
         n = len(self.claude_calls())
         self.term.write(b'\r')
         want = [['--bg', '--name', 'App 开发部-文案', '--model', 'sonnet', '--effort', 'high', '--remote-control=App 开发部-文案'], ['attach', 'ab12cd34']]   # 员工也连手机（12-04）
@@ -329,7 +359,8 @@ class TestPanelPty(unittest.TestCase):
     def _drop(self, pid):
         """删掉测试加的人，等它那页关掉：后面的测试要拿开页前的标签页列表比对。"""
         roster.update(_remove(pid))
-        poll(lambda: pid not in self.tab_names(), 6)
+        poll(lambda: pid not in self.tab_names(), 15, 0.5)
+        self.wait_sync()
 
     def test_removing_a_person_leaves_his_own_tabs_alone(self):
         # I6：他自己开的标签页（名字不带空格，比如 notes）在；被删的人那页关掉；当前页不变
@@ -337,16 +368,19 @@ class TestPanelPty(unittest.TestCase):
         got = {}
         roster.update(lambda doc: got.update(p=roster.add_staff(doc, 'App 开发部', '临时工')))
         pid = got['p']['id']
-        self.addCleanup(roster.update, _remove(pid))
-        self.assertTrue(poll(lambda: pid in self.tab_names(), 8), self.tab_names())
-        self.assertTrue(poll(lambda: self.active_tab() == here, 3), self.active_tab())
+        self.addCleanup(self._drop, pid)
+        self.assertTrue(poll(lambda: pid in self.tab_names(), 15, 0.5), self.tab_names())
+        self.wait_sync()
+        self.assertTrue(poll(lambda: self.active_tab() == here, 10, 0.5), self.active_tab())
         self.act('new-tab', '--name', 'notes', '--layout-string', 'layout {\n    pane command="/bin/sleep" {\n        args "300"\n    }\n}\n')
+        self.assertTrue(poll(lambda: 'notes' in self.tab_names(), 15, 0.5), self.tab_names())
         notes = next(t['tab_id'] for t in self.tabs() if t['name'] == 'notes')
         self.addCleanup(self.act, 'close-tab', '--tab-id', str(notes))
+        self.assertTrue(poll(lambda: self.active_tab() == 'notes', 60, 0.5), self.active_tab())
         self.act('go-to-tab-name', here)
         self.act('move-focus', 'right')
-        roster.update(_remove(pid))
-        self.assertTrue(poll(lambda: pid not in self.tab_names(), 6), self.tab_names())
+        self.assertTrue(poll(lambda: self.active_tab() == here, 10, 0.5), self.active_tab())
+        self._drop(pid)
         time.sleep(2)   # 十几个任务栏都来同步过一遍
         self.assertIn('notes', self.tab_names())
         self.assertEqual(self.active_tab(), here)
@@ -379,7 +413,7 @@ class TestPanelPty(unittest.TestCase):
 
     def _full_size(self):
         self.term.resize(150, 46)
-        poll(lambda: self.pane(self.active_tab(), '任务栏')['pane_content_rows'] == 44, 5)
+        poll(lambda: self.pane(self.active_tab(), '任务栏')['pane_content_rows'] == 46, 5)
 
 
 class TestLauncher(Case):

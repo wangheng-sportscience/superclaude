@@ -8,8 +8,8 @@ from . import paths, roster
 
 STARTING_TTL = 120      # 开工标记的有效期（秒）
 HANDOFF_AT = 200000     # 换班门槛（token）；status 也用这个数
-_ASSIST = ('叫外包用 `superclaude assist <kimi|grok|deepseek> %(id)s <任务单文件> --dir <目录>`，放后台跑：'
-           'Kimi 写初稿，Grok、DeepSeek 审查；规矩自动带上，别再自己拼。写和审不同家；交回来的活逐行核过再用。')
+_ASSIST = ('叫外包用 `superclaude assist <agy|grok|deepseek> %(id)s <任务单文件> --dir <目录>`，放后台跑：'
+           'agy 写初稿，Grok、DeepSeek 审查；规矩自动带上，别再自己拼。写和审不同家；交回来的活逐行核过再用。')
 
 CONSOLE = (
     '你是老板的总裁办公室。老板把自己的全部工作看成一家公司：每个任务是一个部门，部门有一个 leader 会话和若干员工会话。'
@@ -36,6 +36,7 @@ _HEAD_CONSOLE = ('——公司开工卡（superclaude 自动附上）——\n'
                  '你在老板的 Agent 公司里是「%(title)s」。岗位文件 %(post)s：开工先读它，换会话接手全靠它。\n')
 _FOLLOW = '派活时说了向谁汇报，就照那个办'
 _STAFF_REPORT = _FOLLOW + '；没说就向「%(leader)s」汇报：写完汇报后运行 `superclaude find %(leader_id)s` 查它现在的会话，用跨会话消息发一条（状态、一句结论、汇报路径），只发一条。'
+_STAFF_REPORT_AGY = _FOLLOW + '；没说就向「%(leader)s」汇报：写完汇报后运行 `superclaude tell %(leader_id)s "<状态、一句结论、汇报路径>"`，只发一条。'
 _STAFF = ('只改派活时说的文件，要动别的先问它。需要老板拍板的事写进汇报，由它上报，不要直接问老板。老板直接找你说的事，事后告诉它。'
           '超过十分钟的活不要派给子代理。开工只读岗位文件和派活时点名的文件，别的用到再读，不要通读。'
           '每做完一件，更新岗位文件的「现状」「下一步」「踩过的坑」。')
@@ -80,7 +81,7 @@ def _starting_person(doc, title, now):
         return None
     try:
         m = json.loads(paths.starting_file(title).read_text(encoding='utf-8'))
-        if now - float(m['at']) <= STARTING_TTL:
+        if 0 <= now - float(m['at']) <= STARTING_TTL:
             return roster.by_id(doc, m['pid'])
     except (OSError, ValueError, KeyError, TypeError):
         pass
@@ -90,7 +91,8 @@ def _starting_person(doc, title, now):
 def _card(doc, p, ctx):
     role = p['role']
     if role == 'console':   # 总裁办公室不写汇报：去掉汇报那句，省字
-        text = _HEAD_CONSOLE % {'title': roster.title(p), 'post': paths.post_file(p['id'])} + CONSOLE + _DECIDE % {'id': p['id']} + _ASSIST % {'id': p['id']}
+        head = _HEAD_CONSOLE % {'title': roster.title(p), 'post': paths.post_file(p['id'])}
+        text = head + CONSOLE + _DECIDE % {'id': p['id']} + _ASSIST % {'id': p['id']}
         return text + (_NUDGE % (ctx // 10000) if ctx and ctx > HANDOFF_AT else '')
     text = _HEAD % {'title': roster.title(p), 'post': paths.post_file(p['id']), 'reports': paths.reports_dir(p['id']),
                     'role': {'leader': '（leader）', 'staff': '（员工）'}.get(role, '')}
@@ -99,7 +101,8 @@ def _card(doc, p, ctx):
     else:
         leader = next((x for x in doc['people'] if x.get('dept') == p.get('dept') and x['role'] == 'leader'), None)
         if leader:
-            text += _STAFF_REPORT % {'leader': roster.title(leader), 'leader_id': leader['id']} + _STAFF
+            tmpl = _STAFF_REPORT_AGY if leader.get('engine') == 'Agy' else _STAFF_REPORT
+            text += tmpl % {'leader': roster.title(leader), 'leader_id': leader['id']} + _STAFF
         else:
             text += _FOLLOW + '。' + _STAFF.replace('它', 'leader')
         text += _ASSIST % {'id': p['id']}
@@ -122,6 +125,37 @@ def text_for(doc: dict, sid: str, title: Optional[str] = None, ctx: Optional[int
         return _ARCHIVED % roster.title(a)
     p = _starting_person(doc, title, now)
     return _card(doc, p, ctx) if p else None
+
+
+_AGY_HABITS = (
+    '运行方式：① 你按信箱轮转运行，办完当前这封信就结束本轮；要过一会儿再看的事用 '
+    '`superclaude tell %(id)s "<做什么>" --in <分钟>`（至少 5 分钟），不要 sleep；'
+    '② 给同事带话、交汇报通知统一用 `superclaude tell <对方编号> "<话>"`；'
+    '③ 每轮结束前更新好岗位文件的「现状」「下一步」「踩过的坑」；代码提交说明中文一行、不带任何署名行，不强推 main。'
+)
+_AGY_DECIDE = (
+    '要老板定的事用 `superclaude ask %(id)s <事项.json>` 上报（title、context、options、recommend、why、waiting、files）；'
+    '回话用 `superclaude answers %(id)s` 取，开工或被叫醒先跑一次。汇报不再写「## 要老板定」小节。'
+)
+
+
+def agy_card(doc: dict, p: dict) -> str:
+    """生成写进 agy/<编号>/AGENTS.md 的 agy 版岗位开工卡。"""
+    role = p['role']
+    if role == 'console':
+        body = CONSOLE.replace('用跨会话消息发过去', '用 `superclaude tell <对方编号> "<话>"` 发过去')
+        return (_HEAD_CONSOLE % {'title': roster.title(p), 'post': paths.post_file(p['id'])}
+                + body + '\n' + (_AGY_DECIDE % {'id': p['id']}) + '\n'
+                + (_ASSIST % {'id': p['id']}) + '\n' + (_AGY_HABITS % {'id': p['id']}))
+    head = _HEAD % {'title': roster.title(p), 'post': paths.post_file(p['id']), 'reports': paths.reports_dir(p['id']),
+                    'role': {'leader': '（leader）', 'staff': '（员工）'}.get(role, '')}
+    if role == 'leader':
+        return (head + (_LEADER % {'repo': paths.repo()}) + '\n' + (_AGY_DECIDE % {'id': p['id']}) + '\n'
+                + (_ASSIST % {'id': p['id']}) + '\n' + (_AGY_HABITS % {'id': p['id']}))
+    leader = next((x for x in doc['people'] if x.get('dept') == p.get('dept') and x['role'] == 'leader'), None)
+    rep = ('派活时说了向谁汇报，就照那个办；没说就向「%s」汇报：写完汇报后运行 `superclaude tell %s "<状态、一句结论、汇报路径>"`，只发一条。'
+           % (roster.title(leader), leader['id'])) if leader else (_FOLLOW + '。')
+    return head + rep + _STAFF + '\n' + (_ASSIST % {'id': p['id']}) + '\n' + (_AGY_HABITS % {'id': p['id']})
 
 
 def hook_main(raw) -> int:

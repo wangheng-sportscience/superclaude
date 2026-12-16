@@ -2,6 +2,6 @@
 import os
 from pathlib import Path
 
-path = Path(os.environ['FAKE_DIR']) / 'kimi-refresh.log'
+path = Path(os.environ['FAKE_DIR']) / 'agy-refresh.log'
 with path.open('a', encoding='utf-8') as f:
     f.write('called\n')

@@ -7,9 +7,10 @@ import sys
 import time
 from typing import Optional
 
-from . import ext, paths, roster
+from . import agy, ext, paths, roster
 
 NEEDED_FLAGS = ('--bg', '--resume', '--name', '--model', '--effort', '--remote-control', 'attach')
+AGY_NEEDED_FLAGS = ('--mode', '--remote-control', '--conversation', '--output-format', '--model', '--settings', '--print-timeout')
 INTERVAL = 3600
 USAGE_MAX_AGE = 12 * 3600
 
@@ -42,22 +43,69 @@ def run(now=None) -> list:
             out.append('zellij 换了版本（现在 %s，按 0.44 测的）：先跑一遍 tests/gate 再用' % v)
     except ext.ExtError as e:
         out.append('zellij 起不来：%s' % e)
-    u = paths.usage_file()
+    doc, roster_err = None, None
     try:
-        age = now - u.stat().st_mtime
-    except OSError:
-        age = None
-    if age is None:
-        out.append('额度数据 不在（%s）：额度条可能是旧的' % u)
-    elif age > USAGE_MAX_AGE:
-        out.append('额度数据 %d 小时没更新（%s）：额度条可能是旧的' % (age // 3600, u))
+        doc = roster.load()
+    except Exception as e:   # 手改写错时不一定是 RosterError
+        roster_err = '花名册读不了：%s' % e
+    if not (isinstance(doc, dict) and doc.get('engine') == 'Agy'):
+        u = paths.usage_file()
+        try:
+            age = now - u.stat().st_mtime
+        except OSError:
+            age = None
+        if age is None:
+            out.append('额度数据 不在（%s）：额度条可能是旧的' % u)
+        elif age > USAGE_MAX_AGE:
+            out.append('额度数据 %d 小时没更新（%s）：额度条可能是旧的' % (age // 3600, u))
     if not _hook_installed():
         out.append('开工卡钩子没装（%s）：会话开工不知道自己是谁' % paths.claude_settings())
-    try:
-        roster.load()
-    except Exception as e:   # 手改写错时不一定是 RosterError
-        out.append('花名册读不了：%s' % e)
+    if roster_err is not None:
+        out.append(roster_err)
+    if doc is not None and roster.uses_agy(doc):   # 没人用 agy 时只当提示，见 hints()
+        out += _agy_problems()
     return out
+
+
+def _agy_problems() -> list:
+    out = []
+    try:
+        rc, text, _ = ext.agy_out(['--version'])
+        if rc != 0:
+            raise ext.ExtError('退出码 %d' % rc)
+    except ext.ExtError as e:
+        out.append('agy 命令起不来：%s' % e)
+    else:
+        try:
+            ahelp = ext.agy_out(['--help'])[1]
+            out += ['agy --help 里找不到 %s：外包与接替靠它' % f for f in AGY_NEEDED_FLAGS if f not in ahelp]
+        except ext.ExtError as e:
+            out.append('agy --help 用不了：%s' % e)
+        try:
+            agy.default_model()
+        except agy.AgyError as e:
+            out.append(str(e))
+    return out
+
+
+def hints(doc=None) -> list:
+    """不进自检失败列表、不占任务栏底栏的非阻断提示（如手机续接常驻守护进程状态）。"""
+    if doc is None:
+        try:
+            doc = roster.load()
+        except Exception:
+            doc = None
+    if not (isinstance(doc, dict) and roster.uses_agy(doc)):
+        return ['提示（还没人用 agy，不算自检没过）：' + x for x in _agy_problems()]
+    if doc.get('engine') != 'Agy':
+        return []
+    try:
+        rc_txt = ext.agy_out(['remote-control', 'status'])[1]
+        if 'not running' in rc_txt.lower():
+            return ['提示：手机网页接续空闲会话需运行 `agy remote-control start`（当前常驻守护进程未开启）']
+    except ext.ExtError:
+        pass
+    return []
 
 
 def _hook_installed() -> bool:
@@ -102,7 +150,7 @@ def maybe_start(now=None) -> bool:
         with open(str(lock), 'a') as f:
             fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
             try:
-                if now - stamp.stat().st_mtime < INTERVAL:
+                if 0 <= now - stamp.stat().st_mtime < INTERVAL:
                     return False
             except OSError:
                 pass
@@ -110,7 +158,7 @@ def maybe_start(now=None) -> bool:
             argv = shlex.split(command) if command else [sys.executable, str(paths.repo() / 'bin' / 'superclaude'), 'check', '--quiet']
             stamp.touch(exist_ok=True)
             os.utime(str(stamp), (now, now))
-            return bool(argv) and ext.start_detached(argv)
+            return bool(argv and ext.start_detached(argv))
     except (OSError, ValueError):
         return False
 
@@ -120,4 +168,7 @@ def main(quiet=False) -> int:
     save(problems)
     if not quiet:
         print('\n'.join(problems) if problems else '自检通过：claude、zellij、开工卡钩子、额度数据、花名册都正常。')
+        extra = hints()
+        if extra:
+            print('\n'.join(extra))
     return 1 if problems else 0

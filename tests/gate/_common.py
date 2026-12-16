@@ -22,8 +22,9 @@ for k in list(os.environ):
         del os.environ[k]
 os.environ['COMPANY_DATA'] = str(TMP / 'data')
 os.environ['FAKE_DIR'] = str(TMP)
-os.environ['COMPANY_KIMI_REFRESH'] = '/usr/bin/python3 %s' % (REPO / 'tests' / 'fakes' / 'kimi_refresh')
+os.environ['COMPANY_AGY_USAGE_REFRESH'] = '/usr/bin/python3 %s' % (REPO / 'tests' / 'fakes' / 'agy_refresh')
 os.environ['COMPANY_GROK_REFRESH'] = '/usr/bin/true'
+os.environ['COMPANY_DISK_REFRESH'] = '/usr/bin/true'
 
 from company import ext, paths, render, status  # noqa: E402
 from tests.e2e.test_panel_pty import BIN, Term, clean_env, kill_session, poll, sessions, zellij  # noqa: E402,F401

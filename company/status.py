@@ -2,6 +2,7 @@
 import fcntl
 import json
 import os
+import re
 import shlex
 import sys
 import time
@@ -13,9 +14,8 @@ from . import assist, card, ext, paths
 CACHE_TTL = 4  # 状态缓存有效期（秒）
 REPORT_GRACE = 60  # 派活之后这么多秒还没有新汇报、又不在忙，就算「没交汇报」
 HANDOFF_AT = card.HANDOFF_AT  # 历史超过这么多 token、又没事等着他时，任务栏这一行提示该换班
-KIMI_REFRESH_INTERVAL = 600
+AGY_REFRESH_INTERVAL = 600
 GROK_REFRESH_INTERVAL = 1800   # 抄一次要开一回 Grok 界面（十几秒），周额度也走得慢，半小时一次够了
-KIMI_REFRESH_COMMAND = '/opt/homebrew/bin/python3 ~/.kimi-code/statusline/quota.py refresh'
 NET_LABEL = '连不上模型'   # 停在连接报错上的会话，任务栏那一格写这个（resume.limit_label 用；render 靠它不把这种算进「额度用完」）
 
 
@@ -40,6 +40,7 @@ def _parse(rows) -> dict:
         s = {
             'sid': r.get('sessionId'), 'name': r.get('name'), 'kind': r.get('kind'),
             'job': r.get('id') or None, 'alive': bool(r.get('pid')),
+            'status': r.get('status'), 'state': r.get('state'),
             # 12-04：App leader 进程没了，state 还停在 working，被当成在忙，拍板回话一直不送。没有进程的不算在忙
             # 12-11：数据组 leader 进程在、status=idle，state 却停在 working，照样被当成在忙。status 有值就只信它，没值才退回看 state
             'busy': r.get('status') == 'busy' or (r.get('status') is None and r.get('state') == 'working' and bool(r.get('pid'))),
@@ -58,9 +59,13 @@ def _read_cache() -> Optional[dict]:
     """坏的、半截的缓存当作没有。failed：这份是上一次查失败时留下的旧状态。"""
     try:
         c = json.loads(_cache_file().read_text(encoding='utf-8'))
-        return {'at': float(c['at']), 'by_sid': dict(c['by_sid']), 'all': list(c['all']), 'failed': bool(c.get('failed')),
+        if not isinstance(c.get('by_sid'), dict) or not isinstance(c.get('all'), list):
+            return None
+        by_sid = {k: v for k, v in c['by_sid'].items() if isinstance(k, str) and isinstance(v, dict)}
+        all_ = [x for x in c['all'] if isinstance(x, dict)]
+        return {'at': float(c['at']), 'by_sid': by_sid, 'all': all_, 'failed': bool(c.get('failed')),
                 'helpers': list(c.get('helpers') or []), 'assists': list(c.get('assists') or [])}   # 旧版缓存没有这两项
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
         return None
 
 
@@ -84,7 +89,7 @@ def snapshot(max_age=CACHE_TTL) -> dict:
         with open(str(lock), 'w') as f:
             fcntl.flock(f, fcntl.LOCK_EX)
             cached = _read_cache()
-            if cached and time.time() - cached['at'] < max_age:
+            if cached and 0 <= time.time() - cached['at'] < max_age:
                 return dict(cached, stale=cached['failed'])
             try:
                 snap = dict(_parse(ext.agents(True)), at=time.time(), failed=False, helpers=ext.helpers_busy())
@@ -111,21 +116,23 @@ def _maybe_refresh(name, interval, argv, now) -> bool:
         with open(str(lock), 'a') as f:
             fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
             try:
-                if now - stamp.stat().st_mtime < interval:
+                if 0 <= now - stamp.stat().st_mtime < interval:
                     return False
             except OSError:
                 pass
             argv = [os.path.expanduser(x) for x in argv()]
             stamp.touch(exist_ok=True)
             os.utime(str(stamp), (now, now))
-            return bool(argv) and ext.start_detached(argv)
+            return bool(argv and ext.start_detached(argv))
     except (OSError, ValueError):
         return False
 
 
-def maybe_refresh_kimi(now=None) -> bool:
-    """到 600 秒就叫一次 Kimi 自己的刷新脚本。"""
-    return _maybe_refresh('kimi', KIMI_REFRESH_INTERVAL, lambda: shlex.split(os.environ.get('COMPANY_KIMI_REFRESH') or KIMI_REFRESH_COMMAND), now)
+def maybe_refresh_agy(now=None) -> bool:
+    """到 600 秒就在后台调一次 superclaude agy-usage 刷新 agy 额度缓存。"""
+    command = os.environ.get('COMPANY_AGY_USAGE_REFRESH')
+    return _maybe_refresh('agy', AGY_REFRESH_INTERVAL, lambda: shlex.split(command) if command
+                          else [sys.executable, str(paths.repo() / 'bin' / 'superclaude'), 'agy-usage'], now)
 
 
 def maybe_refresh_grok(now=None) -> bool:
@@ -137,9 +144,17 @@ def maybe_refresh_grok(now=None) -> bool:
 
 def of(person, snap, report) -> tuple:
     """（类别，文字）。历史太长、又不在忙也没事等他的，文字后加「该换班」，类别不变。"""
+    if person.get('role') != 'helper' and person.get('engine') == 'Agy':
+        from . import agyrun
+        return agyrun.status_of(person, report)
     cat, text = _of(person, snap, report)
     if cat not in ('busy', 'wait', 'hot', 'quota', 'none', 'ext') and (ctx_cached(person['sid']) or 0) > HANDOFF_AT:
         text += ' · 该换班'
+    if person.get('role') != 'helper' and person.get('id'):
+        from . import agyrun
+        skip = str(agyrun.read_state(person['id']).get('align_skip') or '')
+        if skip:   # 部门已换 agy、这人还没切过去：关键字放最前（状态列只有 25 列），原因整句在点开它那一屏
+            text = '没切到agy：%s · %s' % (re.split('[：（(，]', skip)[0].strip(), text)
     return cat, text
 
 
@@ -257,7 +272,7 @@ def last_active(sid) -> Optional[float]:
     for line in reverse_lines(path) if path else ():
         try:
             return datetime.fromisoformat(json.loads(line)['timestamp'].replace('Z', '+00:00')).timestamp()
-        except (ValueError, KeyError, TypeError, AttributeError):
+        except (ValueError, RecursionError, KeyError, TypeError, AttributeError):
             continue   # 不带时间的、半截的
     return None
 
@@ -295,6 +310,6 @@ def _tokens(path) -> Optional[int]:
             u = rec['message']['usage']
             if rec.get('type') == 'assistant':
                 return sum(int(u.get(k) or 0) for k in ('input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'))
-        except (ValueError, KeyError, TypeError, AttributeError):
+        except (ValueError, RecursionError, KeyError, TypeError, AttributeError):
             continue  # 半截的或别种记录，跳过
     return None

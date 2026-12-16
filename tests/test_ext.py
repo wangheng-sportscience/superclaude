@@ -96,12 +96,13 @@ class TestExt(Case):
         self.assertTrue(kw['start_new_session'])
         self.assertTrue(kw['close_fds'])
 
-    def test_gate_environment_cannot_call_real_kimi(self):
+    def test_gate_environment_cannot_call_real_agy(self):
         src = (paths.repo() / 'tests' / 'gate' / '_common.py').read_text(encoding='utf-8')
-        self.assertIn("os.environ['COMPANY_KIMI_REFRESH']", src)
-        self.assertIn("tests' / 'fakes' / 'kimi_refresh", src)
+        self.assertIn("os.environ['COMPANY_AGY_USAGE_REFRESH']", src)
+        self.assertIn("tests' / 'fakes' / 'agy_refresh", src)
         self.assertIn("os.environ['FAKE_DIR']", src)
         self.assertIn("os.environ['COMPANY_GROK_REFRESH'] = '/usr/bin/true'", src)   # 关卡里也不许开真的 Grok 界面
+        self.assertIn("os.environ['COMPANY_DISK_REFRESH'] = '/usr/bin/true'", src)   # 关卡里也不许起真的后台硬盘测量
 
     def test_only_ext_touches_subprocess(self):
         for f in (paths.repo() / 'company').glob('*.py'):
@@ -128,6 +129,13 @@ class TestExt(Case):
         self.fake('tabs.txt', 'app\n'); self.fake('active_tab', 'app')
         self.assertEqual(ext.agents()[0]['name'], '甲')
         self.assertEqual(ext.tabs(), [('app', True, 0)])
+
+    def test_git_status_takes_no_optional_locks(self):
+        # 外包收尾时 git status 别去抢 index.lock：仓库里可能还有人在提交
+        (self.tmp / 'r' / '.git').mkdir(parents=True)
+        with mock.patch.object(ext, '_run', return_value=(0, '', '')) as run:
+            ext.git_status(str(self.tmp / 'r'))
+        self.assertEqual(run.call_args.args[0], ['git', '--no-optional-locks', *ext._GIT_SAFE, '-C', str(self.tmp / 'r'), 'status', '--short'])
 
     def test_attached_matches_job_name_and_sid(self):
         job, name, sid = 'ab12cd34', '名字', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'

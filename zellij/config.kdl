@@ -4,12 +4,8 @@
 // （要用 zellij 的快捷键时先按 Ctrl+G 解锁）
 default_mode "locked"
 
-pane_frames true
-ui {
-    pane_frames {
-        rounded_corners true
-    }
-}
+// 去掉外层窗格边框：左任务栏与右对话位仅留 1 列分隔线
+pane_frames false
 theme "catppuccin-mocha"
 
 mouse_mode true

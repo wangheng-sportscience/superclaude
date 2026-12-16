@@ -47,6 +47,14 @@ class TestSelfcheck(Case):
         os.utime(paths.usage_file(), (old, old))
         self.one('额度数据 13 小时没更新')
 
+    def test_c5_top_engine_agy_skips_claude_usage_staleness_check(self):
+        old = time.time() - 72 * 3600
+        os.utime(paths.usage_file(), (old, old))
+        roster.update(lambda d: d.update(engine='Agy'))
+        self.assertEqual(selfcheck.run(), [])
+        roster.update(lambda d: d.update(engine='Claude'))
+        self.one('额度数据 72 小时没更新')
+
     def test_hook_not_installed(self):
         paths.claude_settings().write_text('{}', encoding='utf-8')
         self.one('开工卡钩子没装')
@@ -76,6 +84,14 @@ class TestSelfcheck(Case):
             time.sleep(0.1)
         self.assertEqual((self.fakedir / 'selfcheck.log').read_text().count('called'), 1)
         self.assertTrue(selfcheck.maybe_start(now + 3601))
+
+    def test_b19_future_selfcheck_stamp_is_expired(self):
+        from unittest import mock
+        now = 100000.0
+        with mock.patch.object(selfcheck.ext, 'start_detached', return_value=True) as start:
+            self.assertTrue(selfcheck.maybe_start(now + 7200))
+            self.assertTrue(selfcheck.maybe_start(now))
+        self.assertEqual(start.call_count, 2)
 
     def test_check_command_exit_codes(self):
         def go(*a):

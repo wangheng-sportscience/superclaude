@@ -224,10 +224,11 @@ class TestCall(Case):
         self.assertEqual(self.bg_calls(), [])
 
     def test_helper_error_points_to_assist_command(self):
-        code, msg = call.call('外包 Agent/Grok build', '审一下')
-        self.assertEqual(code, 1)
-        self.assertIn('superclaude assist <kimi|grok|deepseek>', msg)
-        self.assertNotIn('还没接入这条命令', msg)
+        for target in ('外包 Agent/Grok build', '外包 Agent/agy', 'agy'):
+            code, msg = call.call(target, '审一下')
+            self.assertEqual(code, 1, target)
+            self.assertIn('superclaude assist <agy|grok|deepseek>', msg)
+            self.assertNotIn('还没接入这条命令', msg)
         self.assertEqual(self.bg_calls(), [])
 
     def test_cli(self):
@@ -735,6 +736,77 @@ class TestCall(Case):
         self.assertIn('查不到', str(e.exception))
         self.assertEqual(self.bg_calls(), [])
 
+    def test_b6_open_bg_refuses_when_switched_to_agy_under_lock(self):
+        # 1. 目标引擎已切到 Agy（本人尚未完成对齐）
+        roster.update(lambda d: d.update(engine='Agy'))
+        before = paths.roster_file().read_text(encoding='utf-8')
+        with self.assertRaises(call._CallError) as e1:
+            call.open_bg('app-3d')
+        self.assertIn('已切到 agy', str(e1.exception))
+        self.assertEqual(self.bg_calls(), [])
+        self.assertEqual(paths.roster_file().read_text(encoding='utf-8'), before)
+
+        # 2. 等派活锁期间被切到 engine='Agy'：拿锁后重读花名册必须拦下，不起 claude --bg、不覆盖 agy sid
+        roster.update(lambda d: d.update(engine='Claude'))
+        agy_sid = '5b140000-1111-4222-8333-0000000000b6'
+        real_take = call._take_lock
+
+        def switch_while_taking_lock(dept, name, resolving=False):
+            lk = real_take(dept, name, resolving=resolving)
+            roster.update(lambda d: (d.update(engine='Agy'),
+                                     roster.set_agy_sid(d, 'app-3d', agy_sid),
+                                     roster.by_id(d, 'app-3d').update(engine='Agy')))
+            return lk
+
+        with mock.patch.object(call, '_take_lock', side_effect=switch_while_taking_lock):
+            with self.assertRaises(call._CallError) as e2:
+                call.open_bg('app-3d')
+        self.assertIn('已切到 agy', str(e2.exception))
+        self.assertEqual(self.bg_calls(), [])
+        p = roster.by_id(roster.load(), 'app-3d')
+        self.assertEqual((p['engine'], p['sid']), ('Agy', agy_sid))
+
+    def test_a8_call_with_model_on_existing_agy_person_returns_nonzero_and_explains(self):
+        # 1. 已在 agy 的人带 --model：明确返回非 0 并提示去 agy 界面 /model 换，不投信、不改模型
+        def setup_agy(d):
+            d['engine'] = 'Agy'
+            roster.set_agy_sid(d, 'app-3d', '5b140000-1111-4222-8333-0000000000a8')
+            roster.by_id(d, 'app-3d').update(engine='Agy', model='gemini-4-neon-xhigh')
+        roster.update(setup_agy)
+        code, msg = call.call('美术', '测一下换模型', model='claude-opus-5-5-high')
+        self.assertNotEqual(code, 0)
+        self.assertIn('已在 agy 的人不能临时换模型，请在 agy 界面 /model 换', msg)
+        self.assertEqual(list(paths.mail_dir('app-3d').glob('*.json')), [])
+        self.assertEqual(roster.by_id(roster.load(), 'app-3d')['model'], 'gemini-4-neon-xhigh')
+
+        # 命令行入口同样返回非 0 并打印该说明
+        exe = str(paths.repo() / 'bin' / 'superclaude')
+        r = subprocess.run([exe, 'call', '美术', '测一下换模型', '--model', 'claude-opus-5-5-high'],
+                           capture_output=True, text=True, env=os.environ)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('已在 agy 的人不能临时换模型，请在 agy 界面 /model 换', r.stdout)
+
+        # 不带 --model 照常入信箱
+        code_ok, _ = call.call('美术', '正常任务')
+        self.assertEqual(code_ok, 0)
+
+        # 2. 归档过的 agy 员工带 --model 叫回时同样拒绝且不动花名册
+        roster.update(lambda d: roster.archive(d, 'app-3d'))
+        code_arch, msg_arch = call.call('美术', '归档后再叫', model='claude-opus-5-5-high')
+        self.assertNotEqual(code_arch, 0)
+        self.assertIn('已在 agy 的人不能临时换模型，请在 agy 界面 /model 换', msg_arch)
+        self.assertIsNone(roster.by_id(roster.load(), 'app-3d'))
+
+        # 3. 尚未对齐到 agy 的 Claude 员工首次按 --model 对齐、以及新建 agy 员工带 --model：仍按指定模型生效
+        self.fake('agents.json', '[]')
+        code_align, _ = call.call('iOS', '对齐并指定模型', model='claude-opus-5-5-high')
+        self.assertEqual(code_align, 0)
+        self.assertEqual(roster.by_id(roster.load(), 'app-ios')['model'], 'claude-opus-5-5-high')
+
+        code_new, _ = call.call('文案', '新建并指定模型', model='claude-opus-5-5-high')
+        self.assertEqual(code_new, 0)
+        self.assertEqual(roster.find(roster.load(), 'App 开发部', '文案')['model'], 'claude-opus-5-5-high')
+
 class TestReconnect(Case):
     sid = LEADER
     job = sid[:8]
@@ -864,8 +936,8 @@ class TestRestart(Case):
         self.addCleanup(self._restore, {'ZELLIJ': os.environ.pop('ZELLIJ', None)})
         self.log = []
 
-    def open_plain(self, lists):
-        """open() 的不重开版：记下 execvp 的完整命令行。"""
+    def go(self, lists, restart=False):
+        """跑一次 open_panel：记下查会话、删会话和 execvp（新建记 --new-session-with-layout，接回记会话名）。exec 了返回 'exec'。"""
         lists = iter(lists)
 
         class Exec(Exception):
@@ -883,37 +955,59 @@ class TestRestart(Case):
         with mock.patch.object(self.sc.ext, 'delete_session', lambda n: self.log.append(('delete', n))), \
                 mock.patch.object(self.sc.ext, 'sessions', sessions), mock.patch.object(self.sc.os, 'execvp', execvp), \
                 mock.patch.object(self.sc.os, 'chdir', lambda d: None), mock.patch.object(self.sc.time, 'sleep', lambda s: None):
-            with self.assertRaises(Exec):
-                self.sc.open_panel(restart=False)
+            try:
+                return self.sc.open_panel(restart=restart)
+            except Exec:
+                return 'exec'
+
+    def open_plain(self, lists):
+        self.assertEqual(self.go(lists), 'exec')
 
     def open(self, lists):
-        lists = iter(lists)
+        self.assertEqual(self.go(lists, restart=True), 'exec')
 
-        class Exec(Exception):
-            pass
-
-        def execvp(f, argv):
-            self.log.append(('exec', argv[-2]))
-            raise Exec
-
-        def sessions():
-            v = next(lists, [])
-            self.log.append(('sessions', v))
-            return v
-        with mock.patch.object(self.sc.ext, 'delete_session', lambda n: self.log.append(('delete', n))), \
-                mock.patch.object(self.sc.ext, 'sessions', sessions), mock.patch.object(self.sc.os, 'execvp', execvp), \
-                mock.patch.object(self.sc.os, 'chdir', lambda d: None), mock.patch.object(self.sc.time, 'sleep', lambda s: None):
-            with self.assertRaises(Exec):
-                self.sc.open_panel(restart=True)
-
-    def test_legacy_gongsi_session_is_deleted_on_any_open(self):
-        # 没设 COMPANY_SESSION、旧名 gongsi 还在：不是重开也先删它，等它走，再建 SuperClaude（一次性迁移）
+    def default_name(self):
         os.environ.pop('COMPANY_SESSION')
         self.addCleanup(os.environ.__setitem__, 'COMPANY_SESSION', 'test-session')
-        self.open_plain([['gongsi'], ['gongsi'], []])
-        self.assertEqual(self.log, [('sessions', ['gongsi']), ('delete', 'gongsi'), ('sessions', ['gongsi']), ('sessions', []),
-                                    ('sessions', []), ('exec', '--new-session-with-layout')])
-        self.assertEqual(self.argv[self.argv.index('--session') + 1], 'SuperClaude')
+
+    def test_plain_open_attaches_a_legacy_session_and_deletes_nothing(self):
+        # 老板正开着的旧名会话：随手敲一次 superclaude 只能接回去，不能把窗格全关掉
+        self.default_name()
+        for old in ('SuperClaude', 'gongsi'):
+            with self.subTest(old):
+                self.log = []
+                self.open_plain([[old]])
+                self.assertEqual(self.log, [('sessions', [old]), ('exec', old)])
+                self.assertEqual(self.argv[-2:], ['attach', old])
+
+    def test_plain_open_prefers_the_new_name_over_a_legacy_one(self):
+        self.default_name()
+        self.open_plain([['SuperClaude', 'SuperCompany']])
+        self.assertEqual(self.log, [('sessions', ['SuperClaude', 'SuperCompany']), ('exec', 'SuperCompany')])
+
+    def test_restart_deletes_legacy_sessions_then_builds_supercompany(self):
+        self.default_name()
+        self.open([['gongsi', 'SuperClaude'], [], [], []])
+        self.assertEqual(self.log, [('sessions', ['gongsi', 'SuperClaude']), ('delete', 'gongsi'), ('sessions', []),
+                                    ('delete', 'SuperClaude'), ('sessions', []), ('delete', 'SuperCompany'), ('sessions', []),
+                                    ('exec', '--new-session-with-layout')])
+        self.assertEqual(self.argv[self.argv.index('--session') + 1], 'SuperCompany')
+
+    def test_restart_stops_when_a_legacy_session_will_not_go_away(self):
+        self.default_name()
+        clock = iter(range(0, 100))
+        with mock.patch.object(self.sc.time, 'monotonic', lambda: next(clock)), mock.patch('builtins.print') as pr:
+            self.assertEqual(self.go([['SuperClaude']] * 100, restart=True), 1)
+        pr.assert_called_with('旧任务栏会话 SuperClaude 没退干净，稍后再试')
+        self.assertNotIn('exec', [x[0] for x in self.log])
+        self.assertEqual([x for x in self.log if x[0] == 'delete'], [('delete', 'SuperClaude')])
+
+    def test_company_session_never_touches_legacy_sessions(self):
+        self.open_plain([['SuperClaude']])
+        self.assertEqual(self.log, [('sessions', ['SuperClaude']), ('exec', '--new-session-with-layout')])
+        self.log = []
+        self.open([['SuperClaude', 'test-session'], ['SuperClaude']])
+        self.assertEqual([x for x in self.log if x[0] == 'delete'], [('delete', 'test-session')])
 
     def test_legacy_check_failure_is_a_message_not_a_traceback(self):
         os.environ.pop('COMPANY_SESSION')
@@ -924,20 +1018,30 @@ class TestRestart(Case):
             self.assertEqual(self.sc.open_panel(restart=False), 1)
         pr.assert_called_with('任务栏打不开：zellij 超时')
 
-    def test_default_name_is_superclaude_and_attaches_existing(self):
+    def test_default_name_is_supercompany_and_attaches_existing(self):
         os.environ.pop('COMPANY_SESSION')
         self.addCleanup(os.environ.__setitem__, 'COMPANY_SESSION', 'test-session')
-        self.open_plain([[], ['SuperClaude']])
-        self.assertEqual(self.log[-1], ('exec', 'SuperClaude'))
+        self.open_plain([['SuperCompany']])
+        self.assertEqual(self.log[-1], ('exec', 'SuperCompany'))
 
     def test_restart_waits_until_old_session_is_gone(self):
-        self.open([['test-session'], ['别的', 'test-session'], ['别的']])
-        self.assertEqual(self.log, [('delete', 'test-session'), ('sessions', ['test-session']), ('sessions', ['别的', 'test-session']),
-                                    ('sessions', ['别的']), ('exec', '--new-session-with-layout')])
+        self.open([['test-session'], ['test-session'], ['别的', 'test-session'], ['别的']])
+        self.assertEqual(self.log, [('sessions', ['test-session']), ('delete', 'test-session'), ('sessions', ['test-session']),
+                                    ('sessions', ['别的', 'test-session']), ('sessions', ['别的']), ('exec', '--new-session-with-layout')])
 
     def test_restart_gives_up_waiting_after_3_seconds(self):
         clock = iter(range(0, 100))
-        with mock.patch.object(self.sc.time, 'monotonic', lambda: next(clock)):
-            self.open([['test-session']] * 100)
-        self.assertEqual(self.log[-1], ('exec', '--new-session-with-layout'))
+        with mock.patch.object(self.sc.time, 'monotonic', lambda: next(clock)), mock.patch('builtins.print') as pr:
+            self.assertEqual(self.go([['test-session']] * 100, restart=True), 1)
+        pr.assert_called_with('旧任务栏会话 test-session 没退干净，稍后再试')
+        self.assertNotIn('exec', [x[0] for x in self.log])
         self.assertLessEqual(len([x for x in self.log if x[0] == 'sessions']), 4)
+
+    def test_b17_restart_stops_when_current_session_will_not_go_away(self):
+        self.default_name()
+        clock = iter(range(0, 100))
+        with mock.patch.object(self.sc.time, 'monotonic', lambda: next(clock)), mock.patch('builtins.print') as pr:
+            self.assertEqual(self.go([['SuperCompany']] * 100, restart=True), 1)
+        pr.assert_called_with('旧任务栏会话 SuperCompany 没退干净，稍后再试')
+        self.assertNotIn('exec', [x[0] for x in self.log])
+        self.assertEqual([x for x in self.log if x[0] == 'delete'], [('delete', 'SuperCompany')])

@@ -14,7 +14,7 @@ class TestRoster(Case):
         doc = roster.load()
         titles = [roster.title(p) for p in roster.people(doc)]
         self.assertEqual(titles[:4], ['总裁办公室', 'App 开发部 · leader', 'App 开发部 · iOS', 'App 开发部 · 美术'])
-        self.assertEqual(titles[-3:], ['外包 Agent · Grok build', '外包 Agent · DeepSeek', '外包 Agent · Kimicode'])
+        self.assertEqual(titles[-3:], ['外包 Agent · Grok build', '外包 Agent · DeepSeek', '外包 Agent · agy'])
         self.assertEqual(roster.by_sid(doc, '2b494d3a-ecb8-56a2-b310-fc6cd3f96c66')['id'], 'app')
         self.assertEqual({p['model'] for p in doc['people'] if p['role'] == 'leader'}, {'claude-fable-5-2'})
         self.assertTrue(paths.roster_file().exists())
@@ -158,6 +158,28 @@ class TestRoster(Case):
                 roster.validate(doc)
         doc = json.loads(json.dumps(base)); doc['people'][3].update(expect_report='/x.md', expect_at=1.5)
         roster.validate(doc)                              # I3 记的两样不算错
+
+    def test_b3_validate_rejects_bad_old_sids_and_expect_at_types(self):
+        base = roster.load()
+        for bad_old in (5, None, 'abc', {'a': 'b'}, [123], ['ok', None], ['ok', True]):
+            with self.subTest(old_sids=bad_old):
+                doc = json.loads(json.dumps(base))
+                doc['people'][3]['old_sids'] = bad_old
+                with self.assertRaises(roster.RosterError):
+                    roster.validate(doc)
+                doc2 = json.loads(json.dumps(base))
+                doc2['archived'] = [{'id': 'arch-1', 'old_sids': bad_old}]
+                with self.assertRaises(roster.RosterError):
+                    roster.validate(doc2)
+        for bad_at in (True, False, None, '100', [100], {'at': 1}, float('nan'), float('inf')):
+            with self.subTest(expect_at=bad_at):
+                doc = json.loads(json.dumps(base))
+                doc['people'][3]['expect_at'] = bad_at
+                with self.assertRaises(roster.RosterError):
+                    roster.validate(doc)
+        good = json.loads(json.dumps(base))
+        good['people'][3].update(old_sids=['c7185d3a-37d4-5e96-8476-47ad7ab4e7bd', 'old-2'], expect_at=100)
+        roster.validate(good)
 
     def test_paths_follow_env(self):
         self.assertEqual(paths.post_file('app'), self.tmp / 'data' / 'posts' / 'app.md')

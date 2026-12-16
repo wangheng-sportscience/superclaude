@@ -1,4 +1,4 @@
-"""Grok 额度：把界面里 /usage 那一屏抄成和 Kimi 一样的缓存文件。"""
+"""Grok 额度：把界面里 /usage 那一屏抄成任务栏额度区通用的缓存文件。"""
 import json
 import os
 import time

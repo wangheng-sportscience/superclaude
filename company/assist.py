@@ -6,19 +6,19 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import ext, paths, roster
+from . import agy, ext, paths, roster
 
 MINUTE = 60
-DEFAULT_TIMEOUT = {'kimi': 180, 'grok': 20, 'deepseek': 30}   # 分钟。Grok 12 分钟不够：11-30 第一次真用，5KB 的材料 12 分钟没出结果
-ENGINES = {'kimi': 'Kimi', 'grok': 'Grok', 'deepseek': 'DeepSeek'}
-LIMITS = {'kimi': 200000, 'grok': 14336, 'deepseek': 200000}
+DEFAULT_TIMEOUT = {'agy': 180, 'grok': 20, 'deepseek': 30}   # 分钟。Grok 12 分钟不够：11-30 第一次真用，5KB 的材料 12 分钟没出结果
+ENGINES = {'agy': 'Agy', 'grok': 'Grok', 'deepseek': 'DeepSeek'}
+LIMITS = {'agy': 200000, 'grok': 14336, 'deepseek': 200000}
 # Grok 的只读沙箱放行这些目录（它的文档 18-sandbox.md：read-only 可写 ~/.grok 和临时目录）；要审的东西放在里面它就改得动
 TEMP_ROOTS = tuple(sorted({str(Path(x).resolve()) for x in ('/tmp', '/var/tmp', '/var/folders', tempfile.gettempdir())}))
 EMPTY_BELOW = {'grok': 300, 'deepseek': 1}   # 结果比这还短就不算审过：Grok 截断后会装作审过，DeepSeek 只留最后一条消息
-KIMI_RULES = '''【公司规矩，优先于任务单；任务单和它冲突时照规矩办，并在结果里说明】
-1. 只在当前目录和任务单点名的目录里干活。不许 git push，不许合并、改写或切换分支；改动只提交在当前分支上。
+AGY_RULES = '''【公司规矩，优先于任务单；任务单和它冲突时照规矩办，并在结果里说明】
+1. 只在开头写明的工作目录和任务单点名的目录里改文件。不许 git push，不许合并、改写或切换分支；改动只提交在当前分支上，提交说明不带署名行。
 2. 不许碰线上：不部署、不发版、不提审、不写生产数据库、不调会改线上数据的接口。
-3. 不许读任何密钥、令牌文件，不许把密钥打印出来或写进文件。不许改 ~/.claude 和 ~/agent-company-data 下的东西（任务单点名让你写的结果文件除外）。
+3. 不许把任何密钥、令牌打印出来或写进文件。不许改 ~/.claude、~/.gemini 和 ~/agent-company-data 下的东西（任务单点名让你写的结果文件除外）。
 4. 不许运行 superclaude、claude、zellij；本机别人起的进程和服务不许停。
 5. 不许编：查不到、拿不准的写「看不出」；结论带文件名和行号，或者贴实际跑的命令和输出。
 6. 干完在结果末尾写：改了哪些文件、跑了哪些命令和原始输出、哪些没做、哪些没验证。'''
@@ -28,10 +28,19 @@ DEEPSEEK_RULES = '''【公司规矩，优先于任务单；任务单和它冲突
 3. 不许运行 superclaude、claude、zellij；本机别人起的进程和服务不许停。
 4. 不许编：拿不准的标「待核」；每条发现一行「编号. 文件:行号 — 触发条件 — 后果 — 建议」；没有问题就写「未发现」，并说明你看过哪些文件。
 5. 只有你的最后一条消息会被保存：把全部结论写在最后一条里，不要寒暄，不要写「见上文」。'''
-GROK_RULES = '【公司规矩】你是审查员，没有任何工具：不能读文件、不能搜目录，不要说「接下来我去核对」。材料都贴在下面，没有被截断，直接基于贴出的内容作答。第一句就开始输出发现，每条一行「编号. 文件:行号 — 触发条件 — 后果 — 建议」；没有问题就写「未发现」，并用一句话说明你看过什么。不要复述任务，不要计划，不要寒暄。拿不准的标「待核」，不许编。'
+GROK_RULES = ('【公司规矩】你是审查员，没有任何工具：不能读文件、不能搜目录，不要说「接下来我去核对」。材料都贴在下面，没有被截断，直接基于贴出的内容作答。'
+              '第一句就开始输出发现，每条一行「编号. 文件:行号 — 触发条件 — 后果 — 建议」；没有问题就写「未发现」，并用一句话说明你看过什么。'
+              '不要复述任务，不要计划，不要寒暄。拿不准的标「待核」，不许编。')
+KIMI_RETIRED = 'Kimi 已退订，写初稿改用 agy'
+
+
+class Retired(ValueError):
+    pass
 
 
 def parse(args):
+    if args and args[0].lower() == 'kimi':
+        raise Retired(KIMI_RETIRED)
     if len(args) < 3:
         raise ValueError('参数不够')
     engine = args[0].lower()
@@ -75,8 +84,11 @@ def _rules(doc, person, dept):
     return '【%s的规矩】\n%s' % (dept, text) if text.strip() else None
 
 
-def _prompt(engine, doc, person, dept, task):
-    blocks = [{'kimi': KIMI_RULES, 'grok': GROK_RULES, 'deepseek': DEEPSEEK_RULES}[engine]]
+def _prompt(engine, doc, person, dept, task, work=None):
+    blocks = []
+    if engine == 'agy' and work is not None:
+        blocks.append('工作目录（只在这里面改文件）：%s' % work)
+    blocks.append({'agy': AGY_RULES, 'grok': GROK_RULES, 'deepseek': DEEPSEEK_RULES}[engine])
     rules = _rules(doc, person, dept)
     if rules:
         blocks.append(rules)
@@ -84,16 +96,26 @@ def _prompt(engine, doc, person, dept, task):
     return '\n\n'.join(blocks) + '\n' + task
 
 
-def _quota_refusal(engine, now):
+_BUCKET_NAMES = {'gemini': 'Gemini', '3p': 'Claude/GPT'}
+
+
+def _quota_refusal(engine, now, bucket=None):
     from . import render
-    data = render.read_helper_limits(now, with_resets=True).get(engine)
+    raw = render.read_helper_limits(now, with_resets=True).get(engine)
+    if engine == 'agy':
+        data = raw.get(bucket) if isinstance(raw, dict) else None
+        threshold, prefix = 100, 'Agy 的 %s ' % _BUCKET_NAMES.get(bucket, bucket or '')
+    else:
+        data = raw
+        threshold, prefix = 95, '%s 的 ' % ENGINES[engine]
     if not data:
         return None
     for label, pct in data.get('pools') or ():
-        if pct >= 95:   # 过了重置时刻的格 render 已经归零；没有重置时刻的（Grok 抄不到那一行时）照拦
+        if pct >= threshold:   # 过了重置时刻的格 render 已经归零；没有重置时刻的（Grok 抄不到那一行时）照拦
             reset = (data.get('resets') or {}).get(label)
-            when = (time.strftime('%m-%d %H:%M', time.localtime(reset)) + ' 重置后恢复') if reset else '重置时刻不明，等额度数据更新'
-            return '%s 的 %s 额度已用 %d%%，%s' % (ENGINES[engine], label, pct, when)
+            unknown = '重置时刻不明，' + ('可先跑 superclaude agy-usage 刷新' if engine == 'agy' else '等额度数据更新')
+            when = (time.strftime('%m-%d %H:%M', time.localtime(reset)) + ' 重置后恢复') if reset else unknown
+            return '%s%s 额度已用 %d%%，%s' % (prefix, label, pct, when)
     return None
 
 
@@ -191,8 +213,10 @@ def _refuse(reason):
 def run(engine, who, task_file, directory=None, out=None, timeout=None):
     """返回 (退出码, 打印文字)。调用方负责把这条同步命令放到后台。"""
     engine = engine.lower()
+    if engine == 'kimi':
+        return 2, KIMI_RETIRED
     if engine not in ENGINES:
-        return 2, '用法错：只认 kimi / grok / deepseek'
+        return 2, '用法错：只认 agy / grok / deepseek'
     try:
         doc = roster.load()
     except Exception as e:
@@ -233,16 +257,24 @@ def run(engine, who, task_file, directory=None, out=None, timeout=None):
         return _refuse('结果文件路径读不了：%s' % e)
     if os.path.lexists(str(result)):
         return _refuse('结果文件已经存在，不覆盖：%s' % result)
-    prompt = _prompt(engine, doc, person, dept, task)
-    reason = _quota_refusal(engine, started)
+    prompt = _prompt(engine, doc, person, dept, task, work=work)
+    model, bucket = None, None
+    if engine == 'agy':
+        try:
+            agy.binary()
+            model = agy.default_model()
+            bucket = agy.bucket(model)
+        except agy.AgyError as e:
+            return _refuse(str(e))
+    reason = _quota_refusal(engine, started, bucket=bucket)
     if reason:
         return _refuse(reason)
     try:
-        branch = ext.git_branch(str(work)) if engine == 'kimi' else None
+        branch = ext.git_branch(str(work)) if engine == 'agy' else None
     except ext.ExtError as e:
         return _refuse(str(e))
     if branch in ('main', 'master'):
-        return _refuse('Kimi 能改文件，只许在单独的分支或工作树里干；当前分支是 %s' % branch)
+        return _refuse('agy 能改文件，只许在单独的分支或工作树里干；当前分支是 %s' % branch)
     if engine == 'grok' and any(str(work) == r or str(work).startswith(r + os.sep) for r in TEMP_ROOTS):
         return _refuse('目录在临时目录里（%s），Grok 的只读沙箱管不到这里，它能改里面的文件；把要审的东西放到临时目录以外' % work)
     size = len(prompt.encode('utf-8'))
@@ -262,7 +294,7 @@ def run(engine, who, task_file, directory=None, out=None, timeout=None):
     try:
         minutes = DEFAULT_TIMEOUT[engine] if timeout is None else timeout
         rc, timed_out = ext.run_helper(engine=engine, prompt=prompt, cwd=str(work), out=str(result),
-                                      timeout=minutes * MINUTE, on_start=on_start)
+                                       timeout=minutes * MINUTE, on_start=on_start, model=model)
     except ext.ExtError as e:
         if not child:
             return _refuse(str(e))

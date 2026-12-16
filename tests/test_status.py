@@ -231,6 +231,33 @@ class TestStatus(Case):
         s = status.snapshot()
         self.assertFalse(s['stale']); self.assertIn('2b494d3a-ecb8-56a2-b310-fc6cd3f96c66', s['by_sid'])
 
+    def test_b9_read_cache_drops_non_dict_elements(self):
+        from company import moved
+        f = paths.cache_dir() / 'status.json'
+        f.parent.mkdir(parents=True, exist_ok=True)
+        good_sid = '2b494d3a-ecb8-56a2-b310-fc6cd3f96c66'
+        bad_sid = 'fef073ee-474b-5605-9d56-a3951a6df728'
+        f.write_text(json.dumps({
+            'at': time.time(),
+            'by_sid': {good_sid: {'alive': True, 'busy': True}, bad_sid: '坏元素', 'x': 123, 'y': None},
+            'all': [{'sid': good_sid, 'alive': True}, '坏行', 42, None, [1, 2]],
+            'failed': False,
+        }), encoding='utf-8')
+        snap = status.snapshot(max_age=3600)
+        self.assertEqual(list(snap['by_sid'].keys()), [good_sid])
+        self.assertEqual(snap['all'], [{'sid': good_sid, 'alive': True}])
+        self.assertEqual(status.of(self.person('app-ios'), snap, None), ('off', '没开'))
+        self.assertEqual(moved.find(self.doc, snap), [])
+
+    def test_b10_future_cache_at_is_not_treated_as_fresh(self):
+        f = paths.cache_dir() / 'status.json'
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps({'at': time.time() + 3600, 'by_sid': {}, 'all': [], 'failed': False}), encoding='utf-8')
+        n = len(self.calls())
+        snap = status.snapshot(max_age=4)
+        self.assertGreater(len(self.calls()), n)
+        self.assertIn('2b494d3a-ecb8-56a2-b310-fc6cd3f96c66', snap['by_sid'])
+
     def test_session_exists(self):
         # 叫得回来的会话：有对话记录，或者登记在后台会话列表里（刚转到后台、一句话没说就停掉的还没有对话记录，11-18 实测叫得回来）
         s = status.snapshot()
@@ -251,16 +278,16 @@ class TestStatus(Case):
         self.assertTrue(status.has_transcript(sid))
 
 
-PS = """??       kimi-code   
+PS = """??       /Users/someone/.local/bin/agy -p 写初稿 --mode auto
 ttys003  /Users/someone/.grok/bin/grok
-??       /usr/bin/python3 /Users/someone/agent-company/bin/superclaude pane kimi
-??       /bin/bash -c kimi -p hello
+??       /usr/bin/python3 /Users/someone/agent-company/bin/superclaude pane agy
+??       /bin/bash -c agy -p hello
 ttys001  -zsh
 """
 
 
 class TestHelperBusy(Case):
-    """外包 Agent 在不在干活：leader 用 `kimi -p` / `grok -p` 派的活没有终端，任务栏按进程认（老板 11-19 要看得到）。"""
+    """外包 Agent 在不在干活：leader 用 `agy -p` / `grok -p` 派的活没有终端，任务栏按进程认（老板 11-19 要看得到）。"""
     def setUp(self):
         super().setUp(); self.fake('agents.json', json.dumps(SAMPLE)); self.doc = roster.load()
 
@@ -269,14 +296,14 @@ class TestHelperBusy(Case):
 
     def test_headless_process_shows_busy(self):
         self.fake('ps.txt', PS)
-        self.assertEqual(self.of('kimi'), ('busy', '在忙'))
+        self.assertEqual(self.of('agy'), ('busy', '在忙'))
 
     def test_other_taskbars_reading_the_cache_see_busy_too(self):
         # 十几个任务栏里只有一个真去查，其余读缓存：读回来的也得带着「谁在忙」，不然只有一个窗口显示在忙
         self.fake('ps.txt', PS)
         status.snapshot(max_age=0)
         cached = status.snapshot(max_age=3600)
-        self.assertEqual(status.of(roster.by_id(self.doc, 'kimi'), cached, None), ('busy', '在忙'))
+        self.assertEqual(status.of(roster.by_id(self.doc, 'agy'), cached, None), ('busy', '在忙'))
 
     def test_failed_refresh_keeps_last_known_busy(self):
         self.fake('ps.txt', PS)
@@ -284,7 +311,7 @@ class TestHelperBusy(Case):
         self.fake('agents.json', '不是 JSON')            # 下一次查 claude 失败：留着旧状态，外包那一行也别跟着变
         snap = status.snapshot(max_age=0)
         self.assertTrue(snap['stale'])
-        self.assertEqual(status.of(roster.by_id(self.doc, 'kimi'), snap, None), ('busy', '在忙'))
+        self.assertEqual(status.of(roster.by_id(self.doc, 'agy'), snap, None), ('busy', '在忙'))
 
     def test_window_he_opened_himself_does_not_count(self):
         self.fake('ps.txt', PS)                       # grok 那一行有终端：是他自己开着的界面
@@ -293,21 +320,36 @@ class TestHelperBusy(Case):
         self.assertEqual(self.of('grok'), ('busy', '在忙'))
 
     def test_lines_copied_from_this_machine(self):
-        # 11-19 在这台机器上各跑一条 `kimi -p` / `grok -p` 抄下来的原样（含刚起来和刚退出时的几种）
-        real = ('??       node /Users/someone/.local/bin/kimi -p 只回一个字：好\n??       (grok-1.0.89-maco)\n??       <defunct>\n'
+        real = ('??       node /Users/someone/.local/bin/agy -p 只回一个字：好\n??       (grok-1.0.89-maco)\n??       <defunct>\n'
                 '??       /bin/bash -lc source "$HOME/.bashrc" 2>/dev/null; builtin printf \'%s%s\'\n??       (bash)\n')
         self.fake('ps.txt', real)                      # 只有这些过渡样子时：都不算，也不报错
         self.assertEqual(status.snapshot(max_age=0)['helpers'], [])
-        self.fake('ps.txt', real + '??       kimi-code   \n??       grok -p 只回一个字：好 --max-turns 1\n')
-        self.assertEqual(status.snapshot(max_age=0)['helpers'], ['Grok', 'Kimi'])
+        self.fake('ps.txt', real + '??       agy -p 只回一个字：好\n??       grok -p 只回一个字：好 --max-turns 1\n')
+        self.assertEqual(status.snapshot(max_age=0)['helpers'], ['Agy', 'Grok'])
+
+    def test_helpers_busy_recognizes_agy_print_and_ignores_daemon(self):
+        for line in ('??       agy -p hello\n',
+                     '??       /Users/username/.local/bin/agy --mode auto -p hi\n',
+                     '??       /Users/username/.local/bin/agy --print hi\n',
+                     '??       agy --prompt=hi\n'):
+            with self.subTest(line=line):
+                self.fake('ps.txt', line)
+                self.assertEqual(status.snapshot(max_age=0)['helpers'], ['Agy'])
+        idle_ps = ('??       /Users/username/.local/bin/agy remote-control serve\n'
+                   '??       agy remote-control start\n'
+                   '??       /Applications/Antigravity.app/Contents/MacOS/agy\n'
+                   'ttys001  /Users/username/.local/bin/agy -p hi\n'
+                   '??       /usr/bin/python3 /Users/username/agent-company/bin/superclaude pane agy\n')
+        self.fake('ps.txt', idle_ps)
+        self.assertEqual(status.snapshot(max_age=0)['helpers'], [])
 
     def test_no_process_means_idle(self):
-        for pid in ('kimi', 'grok', 'deepseek'):
+        for pid in ('agy', 'grok', 'deepseek'):
             self.assertEqual(self.of(pid), ('ext', ''))
 
-    def test_other_commands_mentioning_kimi_do_not_count(self):
-        self.fake('ps.txt', '\n'.join(PS.splitlines()[2:]) + '\n')    # 只剩任务栏自己的 pane kimi 和 bash -c
-        self.assertEqual(self.of('kimi'), ('ext', ''))
+    def test_other_commands_mentioning_agy_do_not_count(self):
+        self.fake('ps.txt', '\n'.join(PS.splitlines()[2:]) + '\n')    # 只剩任务栏自己的 pane agy 和 bash -c
+        self.assertEqual(self.of('agy'), ('ext', ''))
 
     def test_ps_failing_does_not_break_the_snapshot(self):
         for name, setup in (('退出码非 0', lambda: self.fake('ps_rc', '1')),
@@ -320,49 +362,49 @@ class TestHelperBusy(Case):
 
     def test_old_cache_without_helpers_key_is_fine(self):
         snap = status.snapshot(max_age=0); snap.pop('helpers', None)
-        self.assertEqual(status.of(roster.by_id(self.doc, 'kimi'), snap, None), ('ext', ''))
+        self.assertEqual(status.of(roster.by_id(self.doc, 'agy'), snap, None), ('ext', ''))
 
     def test_registered_assist_shows_one_department_or_department_count(self):
-        kimi = roster.by_id(self.doc, 'kimi')
-        one = {'by_sid': {}, 'helpers': [], 'assists': [{'engine': 'Kimi', 'dept': 'App 开发部'}]}
-        self.assertEqual(status.of(kimi, one, None), ('busy', '帮 App 开发部'))
-        two = dict(one, assists=one['assists'] + [{'engine': 'Kimi', 'dept': '数据专项组'}])
-        self.assertEqual(status.of(kimi, two, None), ('busy', '帮 2 个部门'))
+        agy_p = roster.by_id(self.doc, 'agy')
+        one = {'by_sid': {}, 'helpers': [], 'assists': [{'engine': 'Agy', 'dept': 'App 开发部'}]}
+        self.assertEqual(status.of(agy_p, one, None), ('busy', '帮 App 开发部'))
+        two = dict(one, assists=one['assists'] + [{'engine': 'Agy', 'dept': '数据专项组'}])
+        self.assertEqual(status.of(agy_p, two, None), ('busy', '帮 2 个部门'))
         same = dict(one, assists=one['assists'] * 2)
-        self.assertEqual(status.of(kimi, same, None), ('busy', '帮 App 开发部'))
+        self.assertEqual(status.of(agy_p, same, None), ('busy', '帮 App 开发部'))
         other = dict(one, assists=[{'engine': 'Grok', 'dept': 'App 开发部'}])
-        self.assertEqual(status.of(kimi, other, None), ('ext', ''))
+        self.assertEqual(status.of(agy_p, other, None), ('ext', ''))
 
     def test_registered_assist_precedes_process_fallback(self):
-        kimi = roster.by_id(self.doc, 'kimi')
-        self.assertEqual(status.of(kimi, {'by_sid': {}, 'helpers': ['Kimi'], 'assists': []}, None), ('busy', '在忙'))
-        snap = {'by_sid': {}, 'helpers': ['Kimi'], 'assists': [{'engine': 'Kimi', 'dept': '研究部'}]}
-        self.assertEqual(status.of(kimi, snap, None), ('busy', '帮 研究部'))
+        agy_p = roster.by_id(self.doc, 'agy')
+        self.assertEqual(status.of(agy_p, {'by_sid': {}, 'helpers': ['Agy'], 'assists': []}, None), ('busy', '在忙'))
+        snap = {'by_sid': {}, 'helpers': ['Agy'], 'assists': [{'engine': 'Agy', 'dept': '研究部'}]}
+        self.assertEqual(status.of(agy_p, snap, None), ('busy', '帮 研究部'))
 
     def test_snapshot_reads_assists_only_on_real_refresh_and_old_cache_is_fine(self):
         d = paths.assist_dir(); d.mkdir(parents=True)
-        f = d / ('kimi-%d.json' % os.getpid())
-        f.write_text(json.dumps({'engine': 'Kimi', 'pid': os.getpid(), 'dept': 'App 开发部'}), encoding='utf-8')
+        f = d / ('agy-%d.json' % os.getpid())
+        f.write_text(json.dumps({'engine': 'Agy', 'pid': os.getpid(), 'dept': 'App 开发部'}), encoding='utf-8')
         snap = status.snapshot(max_age=0)
         self.assertEqual(snap['assists'][0]['dept'], 'App 开发部')
         f.unlink()
         self.assertEqual(len(status.snapshot(max_age=3600)['assists']), 1)
         self.assertEqual(status.snapshot(max_age=0)['assists'], [])
         snap.pop('assists', None)
-        self.assertEqual(status.of(roster.by_id(self.doc, 'kimi'), snap, None), ('ext', ''))
+        self.assertEqual(status.of(roster.by_id(self.doc, 'agy'), snap, None), ('ext', ''))
 
     def test_assist_status_line_is_clipped_to_narrow_width(self):
-        kimi = roster.by_id(self.doc, 'kimi')
-        snap = {'by_sid': {}, 'helpers': [], 'assists': [{'engine': 'Kimi', 'dept': '一个非常非常长的部门名字'}]}
-        rows = render.build_rows([kimi], snap, {})
+        agy_p = roster.by_id(self.doc, 'agy')
+        snap = {'by_sid': {}, 'helpers': [], 'assists': [{'engine': 'Agy', 'dept': '一个非常非常长的部门名字'}]}
+        rows = render.build_rows([agy_p], snap, {})
         line = next(row for row in rows if row['kind'] == 'person')
         for width in (1, 5, 10, 16):
-            self.assertLessEqual(render.dw(render.plain(render.render_line(line, width, 'kimi', False))), width)
+            self.assertLessEqual(render.dw(render.plain(render.render_line(line, width, 'agy', False))), width)
 
 
-class TestKimiRefresh(Case):
+class TestAgyRefresh(Case):
     def log(self):
-        f = self.fakedir / 'kimi-refresh.log'
+        f = self.fakedir / 'agy-refresh.log'
         return f.read_text(encoding='utf-8').splitlines() if f.exists() else []
 
     def wait_log(self, n):
@@ -376,13 +418,13 @@ class TestKimiRefresh(Case):
 
     def test_due_runs_once_then_waits_six_hundred_seconds(self):
         now = 100000.0
-        self.assertTrue(status.maybe_refresh_kimi(now))
-        self.assertFalse(status.maybe_refresh_kimi(now))
-        self.assertFalse(status.maybe_refresh_kimi(now + 599))
+        self.assertTrue(status.maybe_refresh_agy(now))
+        self.assertFalse(status.maybe_refresh_agy(now))
+        self.assertFalse(status.maybe_refresh_agy(now + 599))
         self.assertEqual(self.wait_log(1), ['called'])
-        self.assertTrue(status.maybe_refresh_kimi(now + 600))
+        self.assertTrue(status.maybe_refresh_agy(now + 600))
         self.assertEqual(self.wait_log(2), ['called', 'called'])
-        self.assertTrue((paths.cache_dir() / 'kimi-refresh-at').exists())
+        self.assertTrue((paths.cache_dir() / 'agy-refresh-at').exists())
 
     def test_simultaneous_due_calls_start_only_once(self):
         now, out = 200000.0, []
@@ -390,7 +432,7 @@ class TestKimiRefresh(Case):
 
         def refresh():
             barrier.wait()
-            out.append(status.maybe_refresh_kimi(now))
+            out.append(status.maybe_refresh_agy(now))
 
         threads = [threading.Thread(target=refresh) for _ in range(8)]
         for t in threads:
@@ -401,24 +443,39 @@ class TestKimiRefresh(Case):
         self.assertEqual(self.wait_log(1), ['called'])
 
     def test_missing_command_is_silent_and_rate_limited(self):
-        os.environ['COMPANY_KIMI_REFRESH'] = str(self.tmp / '没有这条命令')
-        self.assertFalse(status.maybe_refresh_kimi(300000.0))
-        self.assertFalse(status.maybe_refresh_kimi(300001.0))
+        os.environ['COMPANY_AGY_USAGE_REFRESH'] = str(self.tmp / '没有这条命令')
+        self.assertFalse(status.maybe_refresh_agy(300000.0))
+        self.assertFalse(status.maybe_refresh_agy(300001.0))
         self.assertEqual(self.log(), [])
+
+    def test_default_command_is_superclaude_agy_usage(self):
+        os.environ.pop('COMPANY_AGY_USAGE_REFRESH', None)
+        with mock.patch.object(status.ext, 'start_detached', return_value=True) as start:
+            self.assertTrue(status.maybe_refresh_agy(350000.0))
+        self.assertEqual(start.call_args.args[0], [sys.executable, str(paths.repo() / 'bin' / 'superclaude'), 'agy-usage'])
+
+    def test_b19_future_refresh_stamp_is_expired(self):
+        now = 100000.0
+        with mock.patch.object(status.ext, 'start_detached', return_value=True) as start:
+            self.assertTrue(status.maybe_refresh_agy(now + 5000))
+            self.assertTrue(status.maybe_refresh_agy(now))
+            self.assertTrue(status.maybe_refresh_grok(now + 5000))
+            self.assertTrue(status.maybe_refresh_grok(now))
+        self.assertEqual(start.call_count, 4)
 
 
 class TestGrokRefresh(Case):
-    """Grok 的额度半小时抄一次，和 Kimi 各记各的时间。log 复用 Kimi 那个假脚本。"""
-    log, wait_log = TestKimiRefresh.log, TestKimiRefresh.wait_log
+    """Grok 的额度半小时抄一次，和 agy 各记各的时间。log 复用 agy 那个假脚本。"""
+    log, wait_log = TestAgyRefresh.log, TestAgyRefresh.wait_log
 
     def test_due_runs_once_then_waits_half_an_hour(self):
-        os.environ['COMPANY_GROK_REFRESH'] = os.environ['COMPANY_KIMI_REFRESH']
+        os.environ['COMPANY_GROK_REFRESH'] = os.environ['COMPANY_AGY_USAGE_REFRESH']
         self.addCleanup(os.environ.pop, 'COMPANY_GROK_REFRESH', None)
         now = 400000.0
         self.assertTrue(status.maybe_refresh_grok(now))
         self.assertFalse(status.maybe_refresh_grok(now + 1799))
         self.assertEqual(self.wait_log(1), ['called'])
-        self.assertTrue(status.maybe_refresh_kimi(now))          # 各记各的：Grok 刚抄过不挡 Kimi
+        self.assertTrue(status.maybe_refresh_agy(now))          # 各记各的：Grok 刚抄过不挡 agy
         self.assertTrue(status.maybe_refresh_grok(now + 1800))
         self.assertEqual(self.wait_log(3), ['called'] * 3)
         self.assertTrue((paths.cache_dir() / 'grok-refresh-at').exists())

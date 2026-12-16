@@ -107,15 +107,25 @@ class TestPane(Case):
         self.assertIn('不会重新开', '\n'.join(lines))
 
     def test_helpers(self):
+        from company import agy
+        want_agy = [agy.binary(), '--mode', 'auto', '--remote-control', '--settings', agy.ALLOW_OUTSIDE]
         self.assertEqual(pane.plan(self.p('grok'), self.snap, None)[1:], (['grok'], False))
+        self.assertEqual(pane.plan(self.p('agy'), self.snap, None)[1:], (want_agy, False))
         lines, argv, up = pane.plan(self.p('deepseek'), self.snap, None)
         self.assertIsNone(argv); self.assertFalse(up); self.assertIn('它没有对话界面', '\n'.join(lines))
 
+    def test_b8_engine_cmd_agy_uses_absolute_binary_and_allow_outside(self):
+        from company import agy
+        want = [agy.binary(), '--mode', 'auto', '--remote-control', '--settings', agy.ALLOW_OUTSIDE]
+        self.assertTrue(os.path.isabs(pane.ENGINE_CMD['Agy'][0]))
+        self.assertEqual(pane.ENGINE_CMD['Agy'], want)
+        self.assertEqual(pane.plan(self.p('agy'), self.snap, None)[1], want)
+
     def test_helper_screen_appends_current_assist_without_changing_enter(self):
-        person = self.p('kimi')
+        person = self.p('agy')
         original, argv, up = pane.plan(person, self.snap, None)
         started = time.time() - 300
-        snap = dict(self.snap, assists=[{'engine': 'Kimi', 'pid': os.getpid(), 'dept': 'App 开发部',
+        snap = dict(self.snap, assists=[{'engine': 'Agy', 'pid': os.getpid(), 'dept': 'App 开发部',
                                         'task': '写初稿', 'started': started}])
         with mock.patch.object(pane.time, 'time', return_value=started + 300):
             lines, new_argv, new_up = pane.plan(person, snap, None)
@@ -133,7 +143,7 @@ class TestPane(Case):
             for i, state in enumerate(states):
                 f.write(json.dumps({'engine': 'Grok', 'dept': '部门%d' % i, 'task': '任务%d' % i,
                                     'started': started + i * 60, 'seconds': 720, 'state': state}, ensure_ascii=False) + '\n')
-            f.write(json.dumps({'engine': 'Kimi', 'dept': '别家', 'task': '不列', 'started': started + 999,
+            f.write(json.dumps({'engine': 'Agy', 'dept': '别家', 'task': '不列', 'started': started + 999,
                                 'seconds': 1, 'state': 'ok'}, ensure_ascii=False) + '\n')
         lines, argv, up = pane.plan(self.p('grok'), self.snap, None)
         self.assertEqual(lines[:len(original)], original)
@@ -351,6 +361,82 @@ class TestPane(Case):
         self.assertEqual(self.calls_after(lambda: pane._screen('app-ios')), [])
         self.assertEqual(len(self.calls_after(lambda: pane._screen('app-ios', fresh=True))), 1)
 
+    def test_b7_fresh_screen_shows_align_skip_or_fail_reason_without_auto_align_prompt(self):
+        self.fake('agents.json', '[]')
+        roster.update(lambda d: d.update(engine='Agy'))
+        for res, detail in (('skip', '旧后台会话停不掉：超时'), ('fail', '写入交接信失败：磁盘已满')):
+            with self.subTest(res=res):
+                with mock.patch.object(pane.agyrun, 'align_person', return_value=(res, detail)) as al:
+                    title, lines, argv, up, _ = pane._screen('app-ios', fresh=True)
+                al.assert_called_once_with('app-ios')
+                text = '\n'.join(lines)
+                self.assertIn(detail, text)
+                self.assertNotIn('按回车，自动完成引擎对齐', text)
+                self.assertIsNone(argv)
+                self.assertFalse(up)
+        # 在 pane.run 中按回车后，屏上同样显示该原因且不再起 agy-open 重跑一遍对齐
+        out = io.StringIO()
+        ran = []
+        for sig in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM):
+            self.addCleanup(signal.signal, sig, signal.getsignal(sig))
+        with mock.patch.object(pane.agyrun, 'align_person', return_value=('fail', '写入交接信失败：磁盘已满')) as al2, \
+                mock.patch.object(pane, '_run_child', side_effect=lambda a, watch=None: ran.append(a) or (0, False)), \
+                mock.patch.object(pane.sys, 'stdin', FakeStdin([('\n', True), ('', False)])), \
+                mock.patch.object(pane.sys, 'stdout', out), \
+                mock.patch.object(pane.select, 'select', lambda r, w, x, t: ([r[0]], [], [])):
+            pane.run('app-ios')
+        self.assertEqual(al2.call_count, 1)
+        self.assertEqual(ran, [])
+        last = out.getvalue().split('\x1b[2J')[-1]
+        self.assertIn('写入交接信失败：磁盘已满', last)
+        self.assertNotIn('按回车，自动完成引擎对齐', last)
+
+    def test_c7_unaligned_claude_waiting_or_working_keeps_claude_attach(self):
+        from company import status
+        roster.update(lambda d: d.update(engine='Agy'))
+        app = roster.by_id(roster.load(), 'app')
+        sid = app['sid']
+        for job, row in (
+            ('job_wait', {'kind': 'background', 'id': 'job_wait', 'state': 'blocked', 'status': 'waiting', 'sessionId': sid, 'pid': 302}),
+            ('job_work', {'kind': 'background', 'id': 'job_work', 'state': 'working', 'status': 'idle', 'sessionId': sid, 'pid': 301}),
+        ):
+            with self.subTest(job=job):
+                self.fake('agents.json', json.dumps([row]))
+                snap = status.snapshot(max_age=0)
+                lines, argv, up = pane.plan(app, snap, None)
+                self.assertEqual(argv, pane.ext.argv_attach(job))
+                self.assertFalse(up)
+                self.assertNotIn('自动完成引擎对齐', '\n'.join(lines))
+                _, _, argv_fresh, up_fresh, _ = pane._screen('app', fresh=True)
+                self.assertEqual(argv_fresh, pane.ext.argv_attach(job))
+                self.assertFalse(up_fresh)
+                self.assertEqual(roster.by_id(roster.load(), 'app')['engine'], 'Claude')
+
+        # 普通空闲（state=blocked, status=idle）或进程已死的残留 working：照常走 agy-open
+        for tag, row in (
+            ('idle_blocked', {'kind': 'background', 'id': 'job_idle', 'state': 'blocked', 'status': 'idle', 'sessionId': sid, 'pid': 303}),
+            ('dead_working', {'kind': 'background', 'id': 'job_dead', 'state': 'working', 'sessionId': sid}),
+        ):
+            with self.subTest(tag=tag):
+                snap = status._parse([row])
+                _, argv, up = pane.plan(app, snap, None)
+                self.assertIn('agy-open', argv)
+                self.assertFalse(up)
+
+    def test_c8_pane_plan_always_passes_wait_for_agy_posts(self):
+        from company import ext, status
+        snap = status._parse([])
+        # 1. 已在 Agy 上且当前空闲：也带 --wait（防对齐后到打开前被 mail-deliver 抢先起轮转）
+        p_agy = dict(self.p('app'), engine='Agy', sid='5b140000-1111-4222-8333-0000000000c8')
+        _, argv_idle, up_idle = pane.plan(p_agy, snap, None)
+        self.assertEqual(argv_idle, ext.argv_agy_open('app', wait=True))
+        self.assertFalse(up_idle)
+        # 2. 还在 Claude 上、目标已切到 Agy 的待对齐岗位：也带 --wait
+        roster.update(lambda d: d.update(engine='Agy'))
+        _, argv_pending, up_pending = pane.plan(self.p('app-ios'), snap, None)
+        self.assertEqual(argv_pending, ext.argv_agy_open('app-ios', wait=True))
+        self.assertFalse(up_pending)
+
 
 class FakeStdin:
     """对话位的标准输入：按顺序给出每次 readline 的结果；isatty 跟着每一步变。"""
@@ -375,7 +461,8 @@ class TestRun(Case):
 
     def setUp(self):
         super().setUp(); roster.load()
-        self.addCleanup(signal.signal, signal.SIGINT, signal.getsignal(signal.SIGINT))
+        for sig in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM):   # pane.run 改了这三个：还原，别让后面的测试被 TERM 时悄悄退 0
+            self.addCleanup(signal.signal, sig, signal.getsignal(sig))
         self.out, self.sleeps = io.StringIO(), []
 
     def run_pane(self, stdin, on_select=lambda n: True):
@@ -407,6 +494,26 @@ class TestRun(Case):
         self.assertIs(signal.getsignal(signal.SIGINT), signal.SIG_IGN)
         self.assertEqual(len(self.sleeps), 2); self.assertTrue(all(0 < s <= 1 for s in self.sleeps), self.sleeps)
 
+    def test_exits_when_pty_master_closes_after_ctrl_d(self):
+        import pty
+        m, s = pty.openpty()
+        stdin = os.fdopen(s, 'r', encoding='utf-8')
+        self.addCleanup(stdin.close)
+        os.write(m, b'\x04')   # 先发一次真 Ctrl+D：主端还开着，对话位不能退
+
+        def on_sleep(sec):
+            self.sleeps.append(sec)
+            if len(self.sleeps) == 1:
+                os.close(m)    # 关掉主端（zellij 删会话）：macOS 上 stdin.isatty() 仍为真，但 POLLHUP 置位，对话位必须退出
+            elif len(self.sleeps) > 3:
+                raise AssertionError('PTY 主端关闭后对话位仍在空转')
+
+        with mock.patch.object(pane, '_screen', return_value=('t', [], None, False, None)), \
+                mock.patch.object(pane.sys, 'stdin', stdin), mock.patch.object(pane.sys, 'stdout', self.out), \
+                mock.patch.object(pane.time, 'sleep', on_sleep):
+            pane.run('app-ios')
+        self.assertEqual(len(self.sleeps), 1)
+
     def test_enter_brings_up_in_background_then_attaches(self):
         # 按回车：先在屏上打一行「正在后台起会话」（新开最长要等十几秒），再 call.open_bg 在后台起会话，再 attach 它；
         # 起不来时把原因留在说明屏上，什么命令都不运行
@@ -425,6 +532,35 @@ class TestRun(Case):
         self.assertEqual(seen, [True, True])
         self.assertIn('「App 开发部 · iOS」正在被另一个会话派活', self.out.getvalue())
         self.assertEqual(ran, [pane.ext.argv_attach('ab12cd34')])
+
+    def test_b6_pane_run_switches_to_agy_or_shows_note_when_open_bg_sees_agy(self):
+        # 算好 up=True 后、open_bg 拿锁发现人已切到 agy：对话位直接改按 agy-open 打开；若暂不能打开则提示在说明屏上
+        ran = []
+        agy_argv = pane.ext.argv_agy_open('app-ios', wait=True)
+        fresh_screens = [
+            ('t', ['旧 Claude 说明'], None, True, None),
+            ('t', ['新 agy 说明'], agy_argv, False, '5b140000-1111-4222-8333-0000000000b6'),
+        ]
+        err_cls = getattr(pane.call, '_SwitchedToAgy', pane.call._CallError)
+        with mock.patch.object(pane, '_run_child', side_effect=lambda argv, watch=None: ran.append(argv) or (0, False)), \
+                mock.patch.object(pane.call, 'open_bg', side_effect=err_cls('「App 开发部 · iOS」已切到 agy，未在后台起 Claude 会话。')), \
+                mock.patch.object(pane, '_screen', side_effect=lambda pid, fresh=False, size=None: fresh_screens.pop(0) if fresh else ('t', ['屏'])):
+            self.run_pane(FakeStdin([('\n', True), ('', False)]))
+        self.assertEqual(ran, [agy_argv])
+
+        self.out = io.StringIO()
+        ran2 = []
+        fresh_screens2 = [
+            ('t', ['旧 Claude 说明'], None, True, None),
+            ('t', ['暂无法对齐'], None, False, None),
+        ]
+        err_cls2 = getattr(pane.call, '_SwitchedToAgy', pane.call._CallError)
+        with mock.patch.object(pane, '_run_child', side_effect=lambda argv, watch=None: ran2.append(argv) or (0, False)), \
+                mock.patch.object(pane.call, 'open_bg', side_effect=err_cls2('「App 开发部 · iOS」已切到 agy，未在后台起 Claude 会话。')), \
+                mock.patch.object(pane, '_screen', side_effect=lambda pid, fresh=False, size=None: fresh_screens2.pop(0) if fresh else ('t', ['屏'])):
+            self.run_pane(FakeStdin([('\n', True), ('', False)]))
+        self.assertEqual(ran2, [])
+        self.assertIn('已切到 agy', self.out.getvalue())
 
     def test_handoff_reattaches_without_enter(self):
         # 因 watch 结束：不等回车，现算说明屏，能接就直接接新会话
@@ -629,3 +765,247 @@ class TestInbox(Case):
         lines, argv, up = pane.plan_outside()
         self.assertEqual(argv[-1], 'agents')
         self.assertIn('花名册读不了', '\n'.join(lines))
+
+
+class TestAgyOpenWait(Case):
+    """第 1 项：agy 正在后台跑一轮时按回车跟随实时日志，轮末一放锁就清屏进入 agy 交互界面。"""
+
+    SID = '5b140000-1111-4222-8333-000000000901'
+
+    def setUp(self):
+        super().setUp()
+        for sig in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM):
+            self.addCleanup(signal.signal, sig, signal.getsignal(sig))
+        self.fake('agents.json', '[]')
+        self.fake('agy_conv_list', 'Saved conversations: 0\n')
+
+        def to_agy(d):
+            next(x for x in d['depts'] if x['name'] == 'App 开发部')['engine'] = 'Agy'
+            roster.by_id(d, 'app').update(engine='Agy', sid=self.SID, model='gemini-4-neon-xhigh')
+
+        roster.update(to_agy)
+
+    def _hold_run_lock(self, pid='app'):
+        import fcntl
+        from company import agyrun
+        lp = agyrun._lock_path(pid)
+        lp.parent.mkdir(parents=True, exist_ok=True)
+        fh = open(str(lp), 'a')
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.addCleanup(fh.close)
+        return fh
+
+    def test_argv_agy_open_and_superclaude_cli_flags(self):
+        import importlib.machinery
+        import importlib.util
+        from company import agyrun, ext
+        base = ext.argv_agy_open('app')
+        self.assertEqual(base[-2:], ['agy-open', 'app'])
+        self.assertEqual(ext.argv_agy_open('app', True), base + ['--wait'])
+        self.assertEqual(ext.argv_agy_open('app', wait=False), base)
+
+        loader = importlib.machinery.SourceFileLoader('superclaude_wait_cli', str(paths.repo() / 'bin' / 'superclaude'))
+        sc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(sc)
+        seen = []
+        with mock.patch.object(agyrun, 'open_interactive', side_effect=lambda pid, force=False, wait=False: seen.append((pid, force, wait)) or 0):
+            self.assertEqual(sc.main(['agy-open', 'app']), 0)
+            self.assertEqual(sc.main(['agy-open', 'app', '--wait']), 0)
+            self.assertEqual(sc.main(['agy-open', 'app', '--force']), 0)
+            self.assertEqual(sc.main(['agy-open', 'app', '--force', '--wait']), 0)
+            self.assertEqual(sc.main(['agy-open', 'app', '--wait', '--force']), 0)
+            self.assertEqual(sc.main(['agy-open', '--wait', 'app', '--force']), 0)
+        self.assertEqual(seen, [
+            ('app', False, False),
+            ('app', False, True),
+            ('app', True, False),
+            ('app', True, True),
+            ('app', True, True),
+            ('app', True, True),
+        ])
+
+    def test_pane_busy_screen_uses_wait_command_with_or_without_turns_log(self):
+        from company import ext, status
+        fh = self._hold_run_lock('app')
+        try:
+            snap = status.snapshot(max_age=0)
+            person = roster.by_id(roster.load(), 'app')
+            # turns.log 不存在时回车命令照样是 agy-open --wait，不再是 None
+            lines, argv, up = pane.plan(person, snap, None)
+            self.assertFalse(up)
+            self.assertEqual(argv, ext.argv_agy_open('app', wait=True))
+            self.assertEqual(lines[:3], [
+                '这是一个 agy 会话，正在后台跑一轮（在忙）。',
+                '',
+                '按回车：先看这一轮的实时日志，这一轮一结束自动打开 agy 界面（退出 agy 后自动回到这里）。',
+            ])
+            # turns.log 存在时保留最近进展，命令同样带 --wait
+            tlog = paths.agy_state_dir('app') / 'turns.log'
+            tlog.write_text('第1步：检查接口\n第2步：跑单测\n', encoding='utf-8')
+            lines2, argv2, _ = pane.plan(person, snap, None)
+            self.assertEqual(argv2, ext.argv_agy_open('app', wait=True))
+            self.assertIn('最近进展：', lines2)
+            self.assertIn('  第2步：跑单测', lines2)
+        finally:
+            fh.close()
+
+    def test_open_interactive_wait_false_still_refuses_when_locked(self):
+        from company import agyrun
+        fh = self._hold_run_lock('app')
+        try:
+            out = io.StringIO()
+            with mock.patch.object(agyrun.sys, 'stdout', out):
+                rc = agyrun.open_interactive('app', wait=False)
+            self.assertEqual(rc, agyrun.OPEN_REFUSED)
+            self.assertIn('正在跑后台轮转', agyrun.take_open_note('app'))
+        finally:
+            fh.close()
+
+    def test_open_interactive_wait_true_tails_follows_clears_and_opens(self):
+        import fcntl
+        import threading
+        from company import agyrun, ext
+        tlog = paths.agy_state_dir('app') / 'turns.log'
+        tlog.parent.mkdir(parents=True, exist_ok=True)
+        tlog.write_text(''.join('旧日志第 %d 行\n' % i for i in range(1, 51)), encoding='utf-8')
+        # 模拟首轮尚未登记 sid、后台轮转期间才写入新 sid
+        new_sid = '5b140000-1111-4222-8333-000000000999'
+        roster.update(lambda d: roster.set_agy_sid(d, 'app', None))
+        fh = self._hold_run_lock('app')
+
+        def bg_turn():
+            time.sleep(0.15)
+            with open(str(tlog), 'a', encoding='utf-8') as tf:
+                tf.write('实时追加：本轮收尾完成\n')
+            roster.update(lambda d: roster.set_agy_sid(d, 'app', new_sid))
+            time.sleep(0.15)
+            fcntl.flock(fh, fcntl.LOCK_UN)
+            fh.close()
+
+        t = threading.Thread(target=bg_turn)
+        out = io.StringIO()
+        opened = []
+
+        def fake_inter(cwd, model, sid):
+            # 交互期间仍然拿着 run.lock，且 state.holder == 'open'
+            self.assertTrue(agyrun.is_busy('app'))
+            self.assertEqual(agyrun.read_state('app').get('holder'), 'open')
+            opened.append((model, sid))
+            return 0
+
+        t.start()
+        try:
+            with mock.patch.object(agyrun.sys, 'stdout', out), \
+                    mock.patch.object(ext, 'agy_interactive', side_effect=fake_inter), \
+                    mock.patch.object(ext, 'start_detached', return_value=4242):
+                rc = agyrun.open_interactive('app', wait=True)
+        finally:
+            t.join(timeout=5)
+
+        self.assertEqual(rc, 0)
+        self.assertEqual(opened, [('gemini-4-neon-xhigh', new_sid)])
+        self.assertFalse(agyrun.is_busy('app'))
+        self.assertEqual(agyrun.read_state('app').get('holder'), '')
+        printed = out.getvalue()
+        self.assertIn('「App 开发部 · leader」正在后台跑这一轮，下面是实时日志；这一轮一结束就自动打开 agy 界面（退出 agy 后自动回到这里）。', printed)
+        self.assertNotIn('旧日志第 10 行\n', printed)
+        self.assertIn('旧日志第 11 行\n', printed)
+        self.assertIn('旧日志第 50 行\n', printed)
+        self.assertIn('实时追加：本轮收尾完成\n', printed)
+        self.assertIn('\033[2J\033[H', printed)
+        self.assertLess(printed.index('实时追加：本轮收尾完成'), printed.index('\033[2J\033[H'))
+
+    def _wait_open_with_active(self, active_seq):
+        """后台占着锁 0.2 秒后放开；放锁后 agy conversations list 依次返回 active_seq 里的结果。"""
+        import fcntl
+        import threading
+        from company import agyrun, ext
+        fh = self._hold_run_lock('app')
+
+        def bg_turn():
+            time.sleep(0.2)
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+        t = threading.Thread(target=bg_turn)
+        seq = list(active_seq)
+
+        def nxt():
+            got = seq.pop(0) if len(seq) > 1 else seq[0]
+            if isinstance(got, BaseException):
+                raise got
+            return got
+        t.start()
+        try:
+            with mock.patch.object(agyrun.sys, 'stdout', io.StringIO()), \
+                    mock.patch.object(agyrun, 'ACTIVE_RETRY_INTERVAL', 0.01), \
+                    mock.patch.object(agyrun, 'ACTIVE_GRACE', 0.3), \
+                    mock.patch.object(ext, 'agy_active_conversations', side_effect=lambda: nxt()), \
+                    mock.patch.object(ext, 'agy_interactive', return_value=0) as inter, \
+                    mock.patch.object(ext, 'start_detached', return_value=4242):
+                rc = agyrun.open_interactive('app', wait=True)
+        finally:
+            t.join(timeout=5)
+        return rc, inter.call_count
+
+    def test_wait_tolerates_own_turn_still_showing_active_briefly(self):
+        # 后台刚跑完的那一轮，会话还会显示 active 一小会儿：等过了就打开，不当成「在别处开着」拒掉
+        sid = self.SID.lower()
+        rc, opened = self._wait_open_with_active([{sid}, {sid}, None, set()])
+        self.assertEqual((rc, opened), (0, 1))
+
+    def test_wait_still_refuses_when_active_past_grace(self):
+        from company import agyrun
+        rc, opened = self._wait_open_with_active([{self.SID.lower()}])
+        self.assertEqual((rc, opened), (agyrun.OPEN_REFUSED, 0))
+        self.assertIn('正在别处打开着', agyrun.read_state('app').get('open_note', ''))
+
+    def test_wait_ctrl_c_while_waiting_for_conversation_to_settle_returns_zero(self):
+        from company import agyrun
+        rc, opened = self._wait_open_with_active([{self.SID.lower()}, KeyboardInterrupt()])
+        self.assertEqual((rc, opened), (0, 0))
+        self.assertEqual(agyrun.read_state('app').get('open_note', ''), '')
+
+    def test_no_wait_ctrl_c_during_active_check_still_raises(self):
+        from company import agyrun, ext
+        with mock.patch.object(ext, 'agy_active_conversations', side_effect=KeyboardInterrupt()), \
+                mock.patch.object(ext, 'agy_interactive', return_value=0) as inter:
+            with self.assertRaises(KeyboardInterrupt):
+                agyrun.open_interactive('app')
+        self.assertEqual(inter.call_count, 0)
+
+    def test_open_interactive_wait_keyboard_interrupt_returns_zero_cleanly(self):
+        from company import agyrun, ext
+        fh = self._hold_run_lock('app')
+        try:
+            out = io.StringIO()
+            with mock.patch.object(agyrun.sys, 'stdout', out), \
+                    mock.patch.object(agyrun.time, 'sleep', side_effect=KeyboardInterrupt), \
+                    mock.patch.object(ext, 'agy_interactive', return_value=0) as inter:
+                rc = agyrun.open_interactive('app', wait=True)
+            self.assertEqual(rc, 0)
+            self.assertEqual(inter.call_count, 0)
+            st = agyrun.read_state('app')
+            self.assertNotIn('holder', st)
+            self.assertNotIn('open_note', st)
+        finally:
+            fh.close()
+
+    def test_pane_run_takes_open_note_even_when_argv_has_wait_flag(self):
+        from company import agyrun, ext
+        fh = self._hold_run_lock('app')
+
+        def child(pid, argv, sid=None):
+            self.assertEqual(argv, ext.argv_agy_open('app', wait=True))
+            agyrun.update_state('app', open_note='等完锁发现会话正在别处打开着')
+            fh.close()
+            return agyrun.OPEN_REFUSED, False
+
+        out = io.StringIO()
+        with mock.patch.object(pane, '_attach', side_effect=child), \
+                mock.patch.object(pane.sys, 'stdin', FakeStdin([('\n', True), ('', False)])), \
+                mock.patch.object(pane.sys, 'stdout', out), \
+                mock.patch.object(pane.select, 'select', lambda r, w, x, t: ([r[0]], [], [])):
+            pane.run('app')
+        last = out.getvalue().split('\x1b[2J')[-1]
+        self.assertIn('等完锁发现会话正在别处打开着', last)
+        self.assertEqual(agyrun.take_open_note('app'), '')

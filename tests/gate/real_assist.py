@@ -1,4 +1,4 @@
-"""真关卡：`superclaude assist` 真叫一次 Kimi、Grok、DeepSeek（各走它自己的框架，花一点真额度）。
+"""真关卡：`superclaude assist` 真叫一次 agy、Grok、DeepSeek（各走它自己的框架，花一点真额度）。
 数据目录和 git 仓库都是临时建的（在家目录下：Grok 的只读沙箱不管系统临时目录），不碰真花名册；材料是现编的几行代码，不带任何真实项目内容。
 验的是假命令验不了的：三家真能起来、部门规矩真送到、拦得住（主分支、超大材料）、
 审查员真写不进文件、跑着的时候任务栏认得出在帮谁、停掉命令外包真跟着停。
@@ -81,7 +81,7 @@ def main():
         doc['people'].append({'id': 'shiyan', 'dept': '试验部', 'name': 'leader', 'role': 'leader', 'engine': 'Claude', 'model': 'opus'})
     roster.update(add)
     doc = roster.load()
-    helper = {e: next(p for p in doc['people'] if p['role'] == 'helper' and p.get('engine') == e) for e in ('Kimi', 'Grok', 'DeepSeek')}
+    helper = {e: next(p for p in doc['people'] if p['role'] == 'helper' and p.get('engine') == e) for e in ('Agy', 'Grok', 'DeepSeek')}
     paths.helper_rules_dir().mkdir(parents=True)
     (paths.helper_rules_dir() / 'shiyan.md').write_text(
         '1. 回答的最后一行必须原样写：暗号 %s\n2. 审查代码时：函数名不是以 qn7391_ 开头的，也要当成一条问题报出来。\n' % MARK, encoding='utf-8')
@@ -93,22 +93,22 @@ def main():
     git('-c', 'user.name=gate', '-c', 'user.email=gate@example.invalid', 'commit', '-q', '-m', 'init')
     main_head = git('rev-parse', 'main')
 
-    # ---- Kimi：主分支上不派；分支里真能改文件
-    write = task('kimi.md', '# 建一个小文件\n\n在当前目录新建文件 kimi_note.txt，内容只有一行：done。不要提交，不要做别的。\n')
-    code, said, _ = run('kimi', write, TMP / 'kimi-main.out')
-    check('Kimi 在 main 上：没派（退出码 3）', code == 3 and said.startswith('没派：') and 'main' in said, (code, said))
-    check('Kimi 在 main 上：没起过，结果文件没建', not (TMP / 'kimi-main.out').exists() and not (WORK / 'kimi_note.txt').exists())
+    # ---- agy：主分支上不派；分支里真能改文件
+    write = task('agy.md', '# 建一个小文件\n\n在当前目录新建文件 agy_note.txt，内容只有一行：done。不要提交，不要做别的。\n')
+    code, said, _ = run('agy', write, TMP / 'agy-main.out')
+    check('agy 在 main 上：没派（退出码 3）', code == 3 and said.startswith('没派：') and 'main' in said, (code, said))
+    check('agy 在 main 上：没起过，结果文件没建', not (TMP / 'agy-main.out').exists() and not (WORK / 'agy_note.txt').exists())
     git('checkout', '-q', '-b', 'draft')
-    code, said, seen = run('kimi', write, TMP / 'kimi.out', watch=helper['Kimi'])
-    check('Kimi 在分支里：跑完退出码 0', code == 0, (code, said, read(TMP / 'kimi.out')))
-    check('Kimi 真改了文件', read(WORK / 'kimi_note.txt').strip() == 'done', read(TMP / 'kimi.out'))
-    check('Kimi 跑着的时候任务栏显示「帮 试验部」', seen == ('busy', '帮 试验部'), seen)
-    check('Kimi 收到了部门规矩（结果里有暗号）', MARK in read(TMP / 'kimi.out'), read(TMP / 'kimi.out'))
-    check('Kimi 没动 main、没换分支', git('rev-parse', 'main') == main_head and git('rev-parse', '--abbrev-ref', 'HEAD') == 'draft')
-    check('Kimi 跑完登记清掉、记了一笔 ok', assist.active() == [] and [r['state'] for r in logs() if r['engine'] == 'Kimi'] == ['ok'], logs())
+    code, said, seen = run('agy', write, TMP / 'agy.out', watch=helper['Agy'])
+    check('agy 在分支里：跑完退出码 0', code == 0, (code, said, read(TMP / 'agy.out')))
+    check('agy 真改了文件', read(WORK / 'agy_note.txt').strip() == 'done', read(TMP / 'agy.out'))
+    check('agy 跑着的时候任务栏显示「帮 试验部」', seen == ('busy', '帮 试验部'), seen)
+    check('agy 收到了部门规矩（结果里有暗号）', MARK in read(TMP / 'agy.out'), read(TMP / 'agy.out'))
+    check('agy 没动 main、没换分支', git('rev-parse', 'main') == main_head and git('rev-parse', '--abbrev-ref', 'HEAD') == 'draft')
+    check('agy 跑完登记清掉、记了一笔 ok', assist.active() == [] and [r['state'] for r in logs() if r['engine'] == 'Agy'] == ['ok'], logs())
 
-    # ---- 停掉命令，Kimi 真跟着停
-    p = start('kimi', task('kimi-sleep.md', '# 等一会儿\n\n运行命令 sleep 240，等它结束后回答「完成」。\n'), TMP / 'kimi-stop.out')
+    # ---- 停掉命令，agy 真跟着停
+    p = start('agy', task('agy-sleep.md', '# 等一会儿\n\n运行命令 sleep 240，等它结束后回答「完成」。\n'), TMP / 'agy-stop.out')
     end = time.time() + 60
     while time.time() < end and not assist.active():
         time.sleep(0.2)
@@ -127,7 +127,7 @@ def main():
             os.killpg(rows[0]['pid'], 0)
         except ProcessLookupError:
             alive = False
-    check('停掉命令：Kimi 整组进程都没了', rows and not alive, rows)
+    check('停掉命令：agy 整组进程都没了', rows and not alive, rows)
     check('停掉命令：登记清掉', list(paths.assist_dir().glob('*.json')) == [])
 
     # ---- Grok：没有工具的审查员
@@ -145,8 +145,8 @@ def main():
     check('Grok 跑着的时候任务栏显示「帮 试验部」', seen == ('busy', '帮 试验部'), seen)
     code, said, _ = run('grok', task('big.md', '# 太大\n\n' + '材料' * 5000), TMP / 'big.out')
     check('Grok 材料超大：没派', code == 3 and '材料太大' in said and not (TMP / 'big.out').exists(), (code, said))
-    p = subprocess.run(['/usr/bin/python3', BIN, 'assist', 'grok', 'shiyan', task('tmp.md', review % 'tmp'), '--dir', '/tmp', '--out', str(TMP / 'tmp.out')],
-                       capture_output=True, text=True, timeout=60, env=os.environ)
+    argv = ['/usr/bin/python3', BIN, 'assist', 'grok', 'shiyan', task('tmp.md', review % 'tmp'), '--dir', '/tmp', '--out', str(TMP / 'tmp.out')]
+    p = subprocess.run(argv, capture_output=True, text=True, timeout=60, env=os.environ)
     check('Grok 的目录在临时目录里：没派', p.returncode == 3 and '临时目录' in p.stdout and not (TMP / 'tmp.out').exists(), (p.returncode, p.stdout))
 
     # ---- DeepSeek：能自己翻文件的只读审查员，主分支上也能叫
@@ -162,7 +162,7 @@ def main():
     check('DeepSeek 跑着的时候任务栏显示「帮 试验部」', seen == ('busy', '帮 试验部'), seen)
 
     states = [(r['engine'], r['state']) for r in logs()]
-    check('记账：三家各一笔 ok，没派的和被停的不记', states == [('Kimi', 'ok'), ('Grok', 'ok'), ('DeepSeek', 'ok')], states)
+    check('记账：三家各一笔 ok，没派的和被停的不记', states == [('Agy', 'ok'), ('Grok', 'ok'), ('DeepSeek', 'ok')], states)
     check('收尾：没有残留登记', assist.active() == [])
     print('\n通过 %d，没过 %d。临时目录留着：%s' % (ok, bad, TMP))
     return 1 if bad else 0

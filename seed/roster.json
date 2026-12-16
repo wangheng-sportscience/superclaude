@@ -11,6 +11,6 @@
     {"id": "study", "dept": "研究部", "name": "leader", "role": "leader", "engine": "Claude", "model": "claude-fable-5-2", "session": "ResearchNotes", "sid": "aa01183b-afa0-5745-9d0f-12c16dea2db4"},
     {"id": "grok", "dept": "外包 Agent", "name": "Grok build", "role": "helper", "engine": "Grok"},
     {"id": "deepseek", "dept": "外包 Agent", "name": "DeepSeek", "role": "helper", "engine": "DeepSeek"},
-    {"id": "kimi", "dept": "外包 Agent", "name": "Kimicode", "role": "helper", "engine": "Kimi"}
+    {"id": "agy", "dept": "外包 Agent", "name": "agy", "role": "helper", "engine": "Agy"}
   ]
 }

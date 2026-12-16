@@ -6,7 +6,7 @@
 只查询，不碰老板的任何会话。三道硬保证：
 1. COMPANY_CLAUDE 指向一个包装脚本：只把 `claude agents --json`（可带 --all）转交给真 claude，别的参数一律拒绝、以 2 退出。
    任务栏、对话位、这个脚本自己调 claude 都经过它。所以对话位上 Claude 会话那几行就算收到回车，也只会起一个被拒的命令；
-   外包 Agent 里 grok、kimi 两行收到回车会起它们自己的程序（不碰 Claude 会话）——这个脚本不按回车，实际都不会发生；
+   外包 Agent 里 grok、agy 两行收到回车会起它们自己的程序（不碰 Claude 会话）——这个脚本不按回车，实际都不会发生；
 2. 模拟终端不发任何按键、不点任何一行：用的终端一写就抛错，这个脚本也没有发按键的函数；
 3. zellij 只用 list-tabs / list-panes / dump-screen 三个只读动作（Panel 里限死了）。
 包装脚本的自测用同一份模板、把放行的调用转交给 /usr/bin/true，不真的运行 claude。

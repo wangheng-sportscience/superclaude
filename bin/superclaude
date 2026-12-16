@@ -12,26 +12,44 @@ if sys.argv[1:] in (['card'], ['开工卡']):   # 每个 Claude 会话启动都�
     from company import card
     sys.exit(card.hook_main(sys.stdin))
 
-from company import assist, call, card, decide, ext, grokusage, handoff, layout, moved, pane, paths, resume, roster, selfcheck, status, tui  # noqa: E402
+from company import (  # noqa: E402
+    agy, agyrun, assist, call, card, decide, disk, ext, grokusage, handoff, layout,
+    mail, moved, pane, paths, resume, roster, selfcheck, status, takeover, tui,
+)
 
 USAGE = ('用法：\n'
          '  superclaude              打开任务栏（已经开着就接回去）\n'
          '  superclaude 重开          关掉任务栏再重新打开\n'
          '  superclaude call <名字或部门/名字> <任务> [--model <模型>] [--wake]\n'
-         '  superclaude assist <kimi|grok|deepseek> <编号> <任务单文件> [--dir <目录>] [--out <结果文件>] [--timeout <分钟>]（别名：外包）\n'
+         '  superclaude assist <agy|grok|deepseek> <编号> <任务单文件> [--dir <目录>] [--out <结果文件>] [--timeout <分钟>]（别名：外包）\n'
          '  superclaude 开工卡        （给会话启动钩子用，从标准输入读 JSON）\n'
          '  superclaude inbox        等你的事：花名册上谁在等你、各自要你定什么（也可以写「等我」）\n'
          '  superclaude ask <编号> <事项.json>   上报一件待拍板事项（别名：上报）\n'
          '  superclaude answers [编号]           取回话（别名：回话）\n'
          '  superclaude 拍板 [--copy|--url]      打开拍板页、复制手机登录链接或只看地址（别名：paiban）\n'
+         '  superclaude 接替 <agy|claude> [--model <模型>] [--only <部门>…] [--all] [--dry-run]\n'
+         '  superclaude tell <人> <话> [--in <分钟>]  往信箱投一封信（agy 与 Claude 通用；别名：带话）\n'
+         '  superclaude tail <编号> [--lines <行数>]  看某个人最近几十条对话/轮转进展\n'
          '  superclaude 找 <编号>     查某个人现在的会话\n'
          '  superclaude 续接 [--list]    把卡在额度上的后台会话叫起来接着干（--list 只看不叫）\n'
-         '  superclaude 重连 [编号…]    重连空闲的总裁办公室、leader 和员工会话（别名 reconnect）\n'
-         '  superclaude 换班 [编号或名字或部门/名字]  换一个新会话接手，不写就是给自己换\n'
+         '  superclaude 重连 [编号…]    重连空闲 Claude 会话，或解除 agy 岗位的暂停并触发轮转（别名 reconnect）\n'
+         '  superclaude 换班 [--force] [编号或名字或部门/名字]  换一个新会话接手，不写就是给自己换\n'
          '  superclaude 自检 [--quiet]  查外部依赖（claude、zellij、钩子、额度、花名册）有没有变\n'
+         '  superclaude 硬盘 [--quiet]  现量一次硬盘可用空间并写入唯一读数缓存（别名：disk）\n'
          '  superclaude 收工 <编号或名字或部门/名字>  验收完的员工下掉：不再显示在任务栏，岗位文件和汇报留着')
-LEGACY = 'gongsi'   # 早期版本的会话名
+LEGACY = ('gongsi', 'SuperClaude')   # 改名前的旧会话名
 INSIDE = '现在已经在 zellij 里了。请在一个不带 zellij 的终端标签页里运行。'
+
+
+def _gone(name):
+    """强删一个会话，等到列表里没有它，最多 3 秒（没退干净就新建会报会话已存在）。退干净了返回 True。"""
+    ext.delete_session(name)
+    end = time.monotonic() + 3
+    while name in ext.sessions():
+        if time.monotonic() >= end:
+            return False
+        time.sleep(0.1)
+    return True
 
 
 def open_panel(restart):
@@ -43,27 +61,23 @@ def open_panel(restart):
     except Exception as e:   # 手改写错时不一定是 RosterError（validate 没想到的写法会冒出别的异常）
         print(e if isinstance(e, roster.RosterError) else '花名册读不了：%r' % e)
         return 1
-    name = os.environ.get('COMPANY_SESSION') or 'SuperClaude'
+    name = os.environ.get('COMPANY_SESSION') or 'SuperCompany'
     try:
         (paths.cache_dir() / 'selfcheck-at').unlink()   # 让打开后第一次刷新就自检
     except OSError:
         pass
     config = str(paths.repo() / 'zellij' / 'config.kdl')
     try:
-        if not os.environ.get('COMPANY_SESSION') and LEGACY in ext.sessions():
-            # 一次性迁移：旧名字 gongsi 的会话不要了，删掉再建 SuperClaude（打开一律走这里，不只是重开）
-            ext.delete_session(LEGACY)
-            end = time.monotonic() + 3
-            while LEGACY in ext.sessions() and time.monotonic() < end:
-                time.sleep(0.1)
-        if restart:
-            ext.delete_session(name)
-            end = time.monotonic() + 3   # 旧会话退干净之前就新建，会报会话已存在：等到列表里没有它，最多 3 秒
-            while name in ext.sessions() and time.monotonic() < end:
-                time.sleep(0.1)
-        elif name in ext.sessions():   # 上次没关的，接回去
-            argv = ext.zellij_argv('--config', config, 'attach', name)
+        cur = ext.sessions()
+        legacy = [] if os.environ.get('COMPANY_SESSION') else [x for x in LEGACY if x in cur]
+        if not restart and (name in cur or legacy):   # 上次没关的接回去；旧名会话也照旧接回，重开才换成 SuperCompany
+            argv = ext.zellij_argv('--config', config, 'attach', name if name in cur else legacy[0])
             os.execvp(argv[0], argv)
+        if restart:
+            for old in legacy + [name]:
+                if not _gone(old):   # 旧的还在就再建一个，会有两个任务栏
+                    print('旧任务栏会话 %s 没退干净，稍后再试' % old)
+                    return 1
         f = paths.cache_dir() / 'layout.kdl'
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text(layout.layout_kdl(people), encoding='utf-8')
@@ -93,8 +107,16 @@ def call_cmd(args):
 
 
 def assist_cmd(args):
+    if roster.caller_is_agy():
+        try:
+            os.setsid()   # 脱离 agy -p 进程组，免得后台 assist & 在本轮结束收尾时被连组杀掉
+        except OSError:
+            pass
     try:
         opts = assist.parse(args)
+    except assist.Retired as e:
+        print(e)
+        return 2
     except ValueError:
         print(USAGE)
         return 2
@@ -114,6 +136,9 @@ def find_cmd(args):
     if not p:
         print(USAGE)
         return 2
+    if p.get('role') != 'helper' and p.get('engine') == 'Agy':
+        print('「%s」当前在 agy 上，没有 Claude 会话名；请改用 `superclaude tell %s "<话>"`。' % (roster.title(p), p['id']))
+        return 0
     if not p.get('sid'):
         print('「%s」现在没有会话。汇报已经写在文件里就行，不用发消息。' % roster.title(p))
         return 1
@@ -124,10 +149,44 @@ def find_cmd(args):
 
 
 def handoff_cmd(args):
-    if len(args) > 1:
+    rest = list(args)
+    force = False
+    if '--force' in rest:
+        rest.remove('--force')
+        force = True
+    if len(rest) > 1:
         print(USAGE)
         return 2
-    code, msg = handoff.run(args[0] if args else None)
+    code, msg = handoff.run(rest[0] if rest else None, force=force)
+    print(msg)
+    return code
+
+
+def tell_cmd(args):
+    try:
+        spec, text, delay = mail.parse_tell_args(args)
+    except ValueError:
+        print(USAGE)
+        return 2
+    code, msg = mail.tell(spec, text, delay_min=delay)
+    print(msg)
+    return code
+
+
+def tail_cmd(args):
+    rest = list(args)
+    limit = 30
+    if '--lines' in rest:
+        i = rest.index('--lines')
+        if i + 1 >= len(rest) or not rest[i + 1].isdigit() or int(rest[i + 1]) <= 0:
+            print(USAGE)
+            return 2
+        limit = int(rest[i + 1])
+        del rest[i:i + 2]
+    if len(rest) != 1:
+        print(USAGE)
+        return 2
+    code, msg = agyrun.tail_text(rest[0], limit=limit)
     print(msg)
     return code
 
@@ -170,9 +229,25 @@ def reconnect_cmd(args):
                 print('「%s」：跳过：花名册里没有这个编号' % pid)
     else:
         selected = [p for p in people if p.get('role') in ext.REMOTE_ROLES]
-    me = os.environ.get('CLAUDE_CODE_SESSION_ID')
+    me = roster.caller_sid()
     failed = False
     for person in selected:
+        if person.get('engine') == 'Agy':
+            st = agyrun.read_state(person['id'])
+            was_paused = bool(st.get('paused') or int(st.get('failures') or 0) >= 2)
+            if args or was_paused:
+                was_quota = st.get('last_state') == 'quota'
+                agyrun.clear_pause(person['id'])
+                label = '已解除额度停摆并触发轮转' if (was_quota and not was_paused) else '已解除连续失败暂停并触发轮转'
+                print('「%s」：%s' % (roster.title(person), label))
+                if roster.target_engine(doc, person) != 'Agy':   # 人亲手敲的命令：每敲一次只试一次切回
+                    res, detail = agyrun.align_person(person['id'], wait_grace=True)
+                    failed = failed or res == 'fail'
+                    print('「%s」：切回 Claude：%s' % (roster.title(person), detail))
+                mail.maybe_start()
+            else:
+                print('「%s」：跳过：agy 会话未处于暂停状态' % roster.title(person))
+            continue
         sid = person.get('sid')
         own = me and (me == sid or me in (person.get('old_sids') or []) or (sid and moved.continued_in(sid) == me))
         if own:
@@ -211,6 +286,14 @@ def main(argv):
         return 0
     if argv[:1] in (['ask'], ['上报'], ['answers'], ['回话'], ['拍板'], ['paiban']):
         return decide.main(argv)
+    if argv[:1] in (['接替'], ['takeover']):
+        code, msg = takeover.run(argv[1:])
+        print(msg if code != 2 else msg + '\n' + USAGE)
+        return code
+    if argv[:1] in (['tell'], ['带话']):
+        return tell_cmd(argv[1:])
+    if argv[:1] == ['tail']:
+        return tail_cmd(argv[1:])
     if argv[:1] in (['find'], ['找']):
         return find_cmd(argv[1:])
     if argv[:1] in (['handoff'], ['换班']):
@@ -221,10 +304,26 @@ def main(argv):
         return reconnect_cmd(argv[1:])
     if argv[:1] in (['check'], ['自检']) and argv[1:] in ([], ['--quiet']):
         return selfcheck.main(quiet=bool(argv[1:]))
+    if argv[:1] in (['硬盘'], ['disk']) and argv[1:] in ([], ['--quiet']):
+        return disk.main(quiet=bool(argv[1:]))
     if argv[:1] in (['archive'], ['收工']):
         return archive_cmd(argv[1:])
     if argv == ['grok-usage']:   # 只给任务栏在后台用：去 Grok 界面里抄一次额度
         return 0 if grokusage.refresh() else 1
+    if argv == ['agy-usage']:    # 只给任务栏在后台用：调 agy usage --json 刷一次额度缓存
+        return 0 if agy.refresh_usage() else 1
+    if argv == ['mail-deliver']:
+        mail.deliver_tick()
+        return 0
+    if len(argv) == 2 and argv[0] == 'agy-run':
+        return agyrun.run_loop(argv[1])
+    if len(argv) == 3 and argv[0] == 'agy-reconcile':
+        return agyrun.reconcile_main(argv[1], argv[2])
+    if argv[:1] == ['agy-open']:
+        flags = [a for a in argv[1:] if a in ('--force', '--wait')]
+        rest = [a for a in argv[1:] if a not in ('--force', '--wait')]
+        if len(rest) == 1 and not rest[0].startswith('-') and len(flags) == len(set(flags)):
+            return agyrun.open_interactive(rest[0], force='--force' in flags, wait='--wait' in flags)
     if len(argv) == 2 and argv[0] in ('ui', 'pane'):   # 只给布局用
         (tui if argv[0] == 'ui' else pane).run(argv[1])
         return 0
