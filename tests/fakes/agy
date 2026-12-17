@@ -30,7 +30,7 @@ elif args == ['remote-control', 'status']:
     print(p.read_text(encoding='utf-8') if p.exists() else 'Remote control daemon is running (PID 51963)')
 elif args[:2] == ['conversations', 'list']:
     p = d / 'agy_conv_list'
-    print(p.read_text(encoding='utf-8') if p.exists() else 'ID  SIZE  MODIFIED  STATUS  TITLE')
+    print(p.read_text(encoding='utf-8') if p.exists() else 'Saved conversations: 0')
     raise SystemExit(int((d / 'agy_conv_rc').read_text().strip()) if (d / 'agy_conv_rc').exists() else 0)
 elif args[:1] == ['usage'] and '--json' in args:
     p = d / 'agy_usage'

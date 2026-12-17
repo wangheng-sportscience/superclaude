@@ -181,6 +181,30 @@ class TestRoster(Case):
         good['people'][3].update(old_sids=['c7185d3a-37d4-5e96-8476-47ad7ab4e7bd', 'old-2'], expect_at=100)
         roster.validate(good)
 
+    def test_4_4_validate_engine_pin(self):
+        base = roster.load()
+        for bad_pin in ('claude', 'agy', 'Kimi', '', 123, None, ['Claude']):
+            with self.subTest(engine_pin=bad_pin):
+                doc = json.loads(json.dumps(base))
+                doc['people'][0]['engine_pin'] = bad_pin
+                with self.assertRaises(roster.RosterError):
+                    roster.validate(doc)
+        for ok_pin in ('Claude', 'Agy'):
+            doc = json.loads(json.dumps(base))
+            doc['people'][0]['engine_pin'] = ok_pin
+            roster.validate(doc)
+
+    def test_4_5_uses_agy_counts_non_helper_engine_pin(self):
+        doc = roster.load()
+        self.assertFalse(roster.uses_agy(doc))
+        pinned_agy = json.loads(json.dumps(doc))
+        roster.by_id(pinned_agy, 'app-ios')['engine_pin'] = 'Agy'
+        self.assertTrue(roster.uses_agy(pinned_agy))
+        pinned_claude = json.loads(json.dumps(doc))
+        roster.by_id(pinned_claude, 'app-ios')['engine_pin'] = 'Claude'
+        self.assertFalse(roster.uses_agy(pinned_claude))
+
+
     def test_paths_follow_env(self):
         self.assertEqual(paths.post_file('app'), self.tmp / 'data' / 'posts' / 'app.md')
         self.assertEqual(paths.reports_dir('app'), self.tmp / 'data' / 'reports' / 'app')

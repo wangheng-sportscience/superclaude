@@ -4,15 +4,13 @@ import fcntl
 import json
 import os
 import re
-import shlex
 import socket
-import sys
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 from zoneinfo import ZoneInfo
 
-from . import call, decide, ext, org, paths, render, roster, status
+from . import call, decide, ext, moved, org, paths, render, roster, status
 
 FIVE_HOURS = 5 * 3600
 WAKE_COOLDOWN = 1800   # 同一个人自动续接的最短间隔
@@ -154,15 +152,17 @@ def limit_label(event, now=None) -> str:
     return head + ' ' + time.strftime('%H:%M' if at - now < 20 * 3600 else '%m-%d %H:%M', time.localtime(at))
 
 
-def limit_event(sid) -> Optional[dict]:
+def limit_event(sid, path=None) -> Optional[dict]:
     """从对话记录末尾往前，第一个「到限 / 恢复 / 人说话」决定结果。卡着返回 {uuid, ts, kind}，否则 None。
     # ponytail: 只认 Claude Code 2.1.330 的两种到限写法，claude 改了写法就认不出，自检查不出来；真遇到再在自检里加样本校验。"""
-    path = status._transcript(sid)
+    path = status._transcript(sid) if path is None else path
     if not path:
         return None
     ran = False   # 往前扫时见过真模型的回话
     for line in status.reverse_lines(path):
         if b'"type"' not in line:
+            continue
+        if ran and b'usageLimitNote' not in line and b'isApiErrorMessage' not in line and (b'"user"' not in line or b'"tool_result"' in line):
             continue
         try:
             rec = json.loads(line)
@@ -194,8 +194,9 @@ def _real_reply(rec) -> bool:
 def quota_ready(event_ts, limits, now) -> bool:
     if limits.get('age') is None or (limits['five'][0] is None and limits['week'][0] is None):                       # 没有额度数据：按 5 小时窗口估
         return now >= event_ts + FIVE_HOURS
-    for pct, reset in (limits['five'], limits['week']):
-        if pct is not None and pct >= HOT and not (reset and now >= reset):
+    for (pct, reset), window in ((limits['five'], FIVE_HOURS), (limits['week'], 7 * 86400)):
+        due = reset if reset else event_ts + window
+        if pct is not None and pct >= HOT and now < due:
             return False                                # 有一档满着、还没到重置时刻
     if now - limits['age'] > event_ts:                  # 文件在到限之后更新过，又没有满的档：已经恢复
         return True
@@ -208,11 +209,7 @@ def _state_file():
 
 
 def save_state(state) -> None:
-    p = _state_file()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_name(p.name + '.tmp')
-    tmp.write_text(json.dumps(state), encoding='utf-8')
-    os.replace(str(tmp), str(p))
+    roster._atomic_write(_state_file(), json.dumps(state))
 
 
 def load_state(now, save=True) -> dict:
@@ -283,6 +280,35 @@ def _due(event, limits) -> Optional[float]:
     return event['ts'] + FIVE_HOURS
 
 
+def stop_background(job: str, sid: str, pid: int) -> Optional[str]:
+    """停后台会话并等它退干净；成功返回 None，超时返回失败原因（ExtError 由调用方接）。"""
+    ext.stop(job)
+    deadline = time.monotonic() + STOP_WAIT
+    while True:
+        try:
+            current = _agent(ext.agents(), sid, job)
+        except ext.ExtError:
+            current = {'pid': pid}   # 偶发查不到：接着等到截止时间
+        if not current or not current.get('pid'):
+            break
+        if time.monotonic() >= deadline:
+            return 'stop 后会话的 pid 一直没清掉'
+        time.sleep(POLL)
+    deadline = time.monotonic() + PID_WAIT
+    while True:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            break
+        except PermissionError:
+            pass   # 还在（别的用户的进程）：接着等
+        if time.monotonic() >= deadline:
+            return '原进程 %s 一直没退出' % pid
+        time.sleep(POLL)
+    time.sleep(SETTLE)
+    return None
+
+
 def wake_one(person: dict, even_attached=False, switched_at=None) -> tuple:
     """even_attached：有人接着这个会话（他打开过的 leader 页一直接着窗口）也先停后叫，那一页会回到说明屏、按回车接回去。
     # ponytail: 不看他是不是正在那页打字；卡在额度上时他多半不在，碰上了丢的是没发出去的那句话。要防就看那个终端最近的输入时间。"""
@@ -293,7 +319,8 @@ def wake_one(person: dict, even_attached=False, switched_at=None) -> tuple:
     try:
         # 拿到锁之后现查：等锁之前别人可能刚换过班、收工、派过活（同 handoff.run）
         try:
-            cur = roster.by_id(roster.load(), person['id'])
+            doc0 = roster.load()
+            cur = roster.by_id(doc0, person['id'])
         except roster.LOAD_ERRORS:
             return 'skip', '花名册读不了'
         sid = person.get('sid')
@@ -309,6 +336,23 @@ def wake_one(person: dict, even_attached=False, switched_at=None) -> tuple:
             rows = ext.agents()
         except ext.ExtError:
             return 'skip', '查不到会话状态'
+        snap = status._parse(rows)
+        if any(x[0] == person['id'] for x in moved.find(doc0, snap)):
+            moved.adopt(doc0, snap)
+            try:
+                cur = roster.by_id(roster.load(), person['id'])
+            except roster.LOAD_ERRORS:
+                return 'skip', '花名册读不了'
+            if not cur or cur.get('archived') or not cur.get('sid'):
+                return 'skip', '花名册已经改了'
+            if cur['sid'] == sid:
+                return 'skip', '转后台后的会话已被别的岗位占用'
+            person, sid = cur, cur['sid']
+            event = limit_event(sid)
+            if event is None:
+                return 'skip', '已经有人接着了'
+            if (person.get('expect_at') or 0) > event['ts']:
+                return 'skip', '到限之后派过活'
         agent = _agent(rows, sid) or {}
         if agent.get('status') == 'busy':
             return 'skip', '会话正在忙'
@@ -329,30 +373,9 @@ def wake_one(person: dict, even_attached=False, switched_at=None) -> tuple:
         if pid:
             if not agent.get('id'):
                 return 'fail', '在跑的会话没有后台编号，不能安全停止'
-            ext.stop(job)
-            deadline = time.monotonic() + STOP_WAIT
-            while True:
-                try:
-                    current = _agent(ext.agents(), sid, job)
-                except ext.ExtError:
-                    current = {'pid': pid}   # 偶发查不到：接着等到截止时间
-                if not current or not current.get('pid'):
-                    break
-                if time.monotonic() >= deadline:
-                    return 'fail', 'stop 后会话的 pid 一直没清掉'
-                time.sleep(POLL)
-            deadline = time.monotonic() + PID_WAIT
-            while True:
-                try:
-                    os.kill(pid, 0)
-                except ProcessLookupError:
-                    break
-                except PermissionError:
-                    pass   # 还在（别的用户的进程）：接着等
-                if time.monotonic() >= deadline:
-                    return 'fail', '原进程 %s 一直没退出' % pid
-                time.sleep(POLL)
-            time.sleep(SETTLE)
+            err = stop_background(job, sid, pid)
+            if err:
+                return 'fail', err
         ext.bg_wake(sid, NET_TEXT if event['kind'] == 'net' else CONTINUE_TEXT)
     except ext.CopyStarted as e:
         new_sid = call._find_sid(e.job)
@@ -403,7 +426,8 @@ def run(mode: str) -> tuple:
                         break
                     return 1, ['另一个续接正在跑，这次先不做。']
                 return 1, ['续接锁用不了：%s' % e]
-        org_state = org.observe(time.time(), render.read_limits()) if mode == 'auto' else {}
+        raw_limits = render.read_limits() if mode == 'auto' else None
+        org_state = org.observe(time.time(), raw_limits) if mode == 'auto' else {}
         switched_at = org_state.get('switched_at')
         if type(switched_at) not in (int, float):
             switched_at = None
@@ -413,15 +437,29 @@ def run(mode: str) -> tuple:
                     _write_log(person, text)
             except Exception:   # 送回话出什么事都不能连累续接
                 pass
-        state = load_state(time.time(), save=locked)
+        def _try_save(st, out=None):
+            try:
+                save_state(st)
+            except OSError as e:
+                msg = '续接状态写不了：%s' % ' '.join(str(e).splitlines())
+                if mode == 'auto':
+                    try:
+                        _write_log({'name': '续接'}, msg)
+                    except OSError:
+                        pass
+                elif out is not None:
+                    out.append(msg)
+
+        now0 = time.time()
+        try:
+            state = load_state(now0, save=locked)
+        except OSError:
+            state = {'since': now0, 'failed': {}, 'done': {}}
         try:
             doc = roster.load()
         except (RecursionError,) + roster.LOAD_ERRORS as e:
             if locked:
-                try:
-                    save_state(state)
-                except OSError:
-                    pass
+                _try_save(state)
             raw = str(e) if isinstance(e, roster.RosterError) else ('花名册读不了：%s' % e)
             return 1, [' '.join(raw.splitlines())]
         items = pending(doc, state, retry_failed=(mode != 'auto'))
@@ -439,24 +477,31 @@ def run(mode: str) -> tuple:
             lines = lines or ['没有卡在额度上的会话。']
             if not locked:
                 return 0, lines + ['（另一个续接正在跑，上面是这一刻的情况，过一两分钟再看。）']
-            save_state(state)
+            _try_save(state, lines)
             return 0, lines
         if not items:
-            save_state(state)
-            return 0, [] if mode == 'auto' else ['没有卡在额度上的会话。']
+            lines = [] if mode == 'auto' else ['没有卡在额度上的会话。']
+            _try_save(state, lines)
+            return 0, lines
         lines = []
         failed = False
         up = None   # 这一轮只探一次网络
+        raw_limits = render.read_limits() if raw_limits is None else raw_limits
         for person, event in items:
             now = time.time()   # 报错里写了恢复时刻的，到点之前不叫：额度文件会被界面重画刷新，里面的数可能还是老的
-            limits = render.read_limits()
+            limits = org.effective_limits(raw_limits, org_state, now) if mode == 'auto' else raw_limits
             net = event['kind'] == 'net'   # 停在连接报错上的不看额度、不看切没切组织，只看现在连不连得上
-            switched = not net and switched_at is not None and event['ts'] < switched_at
+            target_hot = mode == 'auto' and any(
+                pct is not None and pct >= HOT and bool(rst and now < rst)
+                for pct, rst in (limits['five'], limits['week'])
+            )
+            switched = not net and switched_at is not None and event['ts'] < switched_at and not target_hot
             if mode == 'auto' and net:
                 up = net_up() if up is None else up
                 if not up:
                     continue
-            if mode == 'auto' and not net and not switched and ((event.get('reset') or 0) > now or not quota_ready(event['ts'], limits, now)):
+            event_rst = event.get('reset') or _dated_reset_ts(event.get('text', ''), event['ts']) or 0
+            if mode == 'auto' and not net and not switched and (target_hot or event_rst > now or not quota_ready(event['ts'], limits, now)):
                 continue
             woken = state.get('woken') if isinstance(state.get('woken'), dict) else {}
             state['woken'] = woken
@@ -495,28 +540,10 @@ def run(mode: str) -> tuple:
                 _write_log(person, detail)
             except OSError as e:
                 lines.append('续接日志写不了：%s' % ' '.join(str(e).splitlines()))
-        save_state(state)
+        _try_save(state, lines)
         return (1 if failed else 0), lines
 
 
 def maybe_start(now=None) -> bool:
     """到 60 秒就在后台跑一次 `superclaude 续接 --auto`；拿不到锁、文件或命令有问题都静默跳过。"""
-    now = time.time() if now is None else now
-    lock = paths.cache_dir() / 'resume-start.lock'
-    stamp = paths.cache_dir() / 'resume-at'
-    try:
-        lock.parent.mkdir(parents=True, exist_ok=True)
-        with open(str(lock), 'a') as f:
-            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            try:
-                if 0 <= now - stamp.stat().st_mtime < INTERVAL:
-                    return False
-            except OSError:
-                pass
-            command = os.environ.get('COMPANY_RESUME')
-            argv = shlex.split(command) if command else [sys.executable, str(paths.repo() / 'bin' / 'superclaude'), '续接', '--auto']
-            stamp.touch(exist_ok=True)
-            os.utime(str(stamp), (now, now))
-            return bool(argv and ext.start_detached(argv))
-    except (OSError, ValueError):
-        return False
+    return status.maybe_spawn('resume-start.lock', 'resume-at', INTERVAL, 'COMPANY_RESUME', ['续接', '--auto'], now)

@@ -1,13 +1,9 @@
 """自检：外部依赖（claude、zellij、额度数据、钩子、花名册）变了，用一句话点名报出来。"""
-import fcntl
 import json
-import os
-import shlex
-import sys
 import time
 from typing import Optional
 
-from . import agy, ext, paths, roster
+from . import agy, ext, paths, roster, status
 
 NEEDED_FLAGS = ('--bg', '--resume', '--name', '--model', '--effort', '--remote-control', 'attach')
 AGY_NEEDED_FLAGS = ('--mode', '--remote-control', '--conversation', '--output-format', '--model', '--settings', '--print-timeout')
@@ -88,13 +84,12 @@ def _agy_problems() -> list:
     return out
 
 
-def hints(doc=None) -> list:
+def hints() -> list:
     """不进自检失败列表、不占任务栏底栏的非阻断提示（如手机续接常驻守护进程状态）。"""
-    if doc is None:
-        try:
-            doc = roster.load()
-        except Exception:
-            doc = None
+    try:
+        doc = roster.load()
+    except Exception:
+        doc = None
     if not (isinstance(doc, dict) and roster.uses_agy(doc)):
         return ['提示（还没人用 agy，不算自检没过）：' + x for x in _agy_problems()]
     if doc.get('engine') != 'Agy':
@@ -118,10 +113,8 @@ def _hook_installed() -> bool:
 
 
 def save(problems, now=None) -> None:
-    f = paths.cache_dir() / 'selfcheck.json'
-    f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text(json.dumps({'at': time.time() if now is None else now, 'problems': list(problems)}, ensure_ascii=False),
-                 encoding='utf-8')
+    roster._atomic_write(paths.cache_dir() / 'selfcheck.json',
+                         json.dumps({'at': time.time() if now is None else now, 'problems': list(problems)}, ensure_ascii=False))
 
 
 def cached() -> Optional[dict]:
@@ -142,32 +135,27 @@ def summary() -> str:
 
 def maybe_start(now=None) -> bool:
     """到 3600 秒就在后台跑一次 `superclaude check --quiet`；拿不到锁、文件或命令有问题都静默跳过。"""
-    now = time.time() if now is None else now
-    lock = paths.cache_dir() / 'selfcheck.lock'
-    stamp = paths.cache_dir() / 'selfcheck-at'
-    try:
-        lock.parent.mkdir(parents=True, exist_ok=True)
-        with open(str(lock), 'a') as f:
-            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            try:
-                if 0 <= now - stamp.stat().st_mtime < INTERVAL:
-                    return False
-            except OSError:
-                pass
-            command = os.environ.get('COMPANY_SELFCHECK')
-            argv = shlex.split(command) if command else [sys.executable, str(paths.repo() / 'bin' / 'superclaude'), 'check', '--quiet']
-            stamp.touch(exist_ok=True)
-            os.utime(str(stamp), (now, now))
-            return bool(argv and ext.start_detached(argv))
-    except (OSError, ValueError):
-        return False
+    return status.maybe_spawn('selfcheck.lock', 'selfcheck-at', INTERVAL, 'COMPANY_SELFCHECK', ['check', '--quiet'], now)
 
 
 def main(quiet=False) -> int:
     problems = run()
-    save(problems)
-    if not quiet:
+    save_err = None
+    try:
+        save(problems)
+    except OSError as e:
+        save_err = '自检结果写不进缓存：%s' % ' '.join(str(e).splitlines())
+    if quiet and save_err:
+        try:
+            paths.cache_dir().mkdir(parents=True, exist_ok=True)
+            with open(str(paths.cache_dir() / 'selfcheck-save.log'), 'a', encoding='utf-8') as f:
+                f.write('%s %s\n' % (time.strftime('%Y-%m-%d %H:%M:%S'), save_err))
+        except OSError:
+            pass
+    elif not quiet:
         print('\n'.join(problems) if problems else '自检通过：claude、zellij、开工卡钩子、额度数据、花名册都正常。')
+        if save_err:
+            print(save_err)
         extra = hints()
         if extra:
             print('\n'.join(extra))

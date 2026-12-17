@@ -8,7 +8,6 @@ import os
 import re
 import shlex
 import sys
-import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -33,18 +32,8 @@ _SEQ = itertools.count(1)
 
 
 def _atomic_json(path: Path, doc: dict) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + '.')
-    try:
-        with os.fdopen(fd, 'w', encoding='utf-8') as f:
-            json.dump(doc, f, ensure_ascii=False, indent=2)
-            f.write('\n')
-        os.replace(tmp, str(path))
-        return path
-    except BaseException:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
-        raise
+    roster._atomic_write(path, json.dumps(doc, ensure_ascii=False, indent=2) + '\n')
+    return path
 
 
 def _pid_from_mail_path(src: Path) -> str:
@@ -67,6 +56,45 @@ def mail_lock(pid: str):
         yield
     finally:
         f.close()
+
+
+_idx_err_at = {}
+
+
+def _done_refs_file(pid: str) -> Path:
+    return paths.cache_dir() / ('mail-done-refs-%s.json' % pid)
+
+
+def _log_throttled(base_path: Path, text: str, now: float) -> None:
+    key, stamp_p = str(base_path), base_path.with_suffix('.err')
+    if 0 <= now - _idx_err_at.get(key, float('-inf')) < SKIP_BACKOFF or paths.stamp_fresh(stamp_p, now, SKIP_BACKOFF):
+        return
+    _idx_err_at[key] = now
+    try:
+        paths.touch_stamp(stamp_p, now)
+    except OSError:
+        pass
+    _append_failed_log('[%s] %s\n' % (time.strftime('%m-%d %H:%M:%S', time.localtime(now)), text))
+
+
+def _log_idx_error(idx_path: Path, pid: str, action: str, err: Exception, now: float) -> None:
+    _log_throttled(idx_path, '%s 拍板去重索引%s：%s' % (pid, action, err), now)
+
+
+def _collect_decision_refs(m, refs: dict, allow_unversioned: bool) -> bool:
+    if not isinstance(m, dict) or m.get('superseded') or not isinstance(m.get('ref'), (list, tuple)):
+        return False
+    changed, rt = False, (m.get('ref_ts') if isinstance(m.get('ref_ts'), dict) else {})
+    for r in m['ref']:
+        try:
+            t_val = float(rt[r])
+        except (KeyError, TypeError, ValueError):
+            if not allow_unversioned:
+                continue
+            t_val = float('inf')
+        if t_val > refs.get(r, float('-inf')):
+            refs[r], changed = t_val, True
+    return changed
 
 
 def _move_unlocked(src: Path, sub: str) -> Optional[Path]:
@@ -145,11 +173,13 @@ def enqueue(pid: str, text: str, sender='老板', sender_id=None, delay_min=0,
         return _atomic_json(d / _new_stamp(due), doc)
 
 
-def purge_residual(pid: str, kinds=RESIDUAL_KINDS) -> int:
+def purge_residual(pid: str, keep: Optional[Path] = None) -> int:
     removed = 0
     with mail_lock(pid):
         for f, doc in _pending_unlocked(pid):
-            if doc.get('kind') in kinds:
+            if keep is not None and f.name == keep.name:
+                continue
+            if doc.get('kind') in RESIDUAL_KINDS:
                 try:
                     f.unlink()
                     removed += 1
@@ -277,27 +307,25 @@ def failed_notice() -> str:
     return '有 %d 封信没送出去，见 %s' % (n, _failed_log()) if n else ''
 
 
-def _log_bad_mail(pid: str, reason: str, failed_path: Path) -> None:
+def _append_failed_log(line: str) -> None:
     log_p = _failed_log()
     try:
         log_p.parent.mkdir(parents=True, exist_ok=True)
-        stamp = time.strftime('%m-%d %H:%M:%S')
-        with open(str(log_p), 'a', encoding='utf-8') as f:
-            f.write('[%s] %s 坏信件已归入 failed/：%s — 原信：%s\n' % (stamp, pid, reason, failed_path))
-    except OSError:
-        pass
-
-
-def _log_mail_failure(person: dict, reason: str, failed_path: Path, now: float, filed: str = '送信失败已归入 failed/') -> None:
-    log_p = _failed_log()
-    try:
-        log_p.parent.mkdir(parents=True, exist_ok=True)
-        stamp = time.strftime('%m-%d %H:%M:%S', time.localtime(now))
-        line = '[%s] %s（%s）%s：%s — 原信：%s\n' % (stamp, roster.title(person), person['id'], filed, reason, failed_path)
         with open(str(log_p), 'a', encoding='utf-8') as f:
             f.write(line)
     except OSError:
         pass
+
+
+def _log_bad_mail(pid: str, reason: str, failed_path: Path) -> None:
+    _append_failed_log('[%s] %s 坏信件已归入 failed/：%s — 原信：%s\n' % (
+        time.strftime('%m-%d %H:%M:%S'), pid, reason, failed_path))
+
+
+def _log_mail_failure(person: dict, reason: str, failed_path: Path, now: float, filed: str = '送信失败已归入 failed/') -> None:
+    stamp = time.strftime('%m-%d %H:%M:%S', time.localtime(now))
+    _append_failed_log('[%s] %s（%s）%s：%s — 原信：%s\n' % (
+        stamp, roster.title(person), person['id'], filed, reason, failed_path))
 
 
 def _reap_crashed_turns(doc, now):
@@ -330,9 +358,10 @@ def _reap_crashed_turns(doc, now):
                         m['first_try'] = now
                         _atomic_json(f, m)
                     if now - float(m['first_try']) > DELIVER_GIVE_UP:
+                        dst = move_mail(f, 'failed') or f
                         if isinstance(m.get('ref'), (list, tuple)) and m['ref']:
                             agyrun.mark_decision_refs(m['ref'], delivered=False, failed=True, ref_ts=m.get('ref_ts'))
-                        _log_mail_failure(p, '超过 6 小时还没送进去：送信进程反复半路断掉', move_mail(f, 'failed') or f, now)
+                        _log_mail_failure(p, '超过 6 小时还没送进去：送信进程反复半路断掉', dst, now)
                         continue
                 except (ValueError, TypeError) as e:
                     _log_mail_failure(p, '坏信件：%s' % e, move_mail(f, 'failed') or f, now)
@@ -365,9 +394,9 @@ def _reap_crashed_turns(doc, now):
                     m = {}
                 if not isinstance(m, dict):
                     m = {}
+                dst = move_mail(f, 'failed') or f
                 if isinstance(m.get('ref'), (list, tuple)) and m['ref']:
                     agyrun.mark_decision_refs(m['ref'], delivered=False, failed=True, ref_ts=m.get('ref_ts'))
-                dst = move_mail(f, 'failed') or f
                 _log_mail_failure(p, 'agy 上一轮异常中断', dst, now)
                 if m.get('kind') != 'crash_notice':
                     non_crash_paths.append(dst)
@@ -465,38 +494,62 @@ def _drop_stale_pending_decisions(pid: str, ts_map: dict, person: Optional[dict]
                                       filed='过期拍板信挪进 done/ 失败（已标 superseded，仍留在信箱）')
 
 
-def _active_decision_refs(pid: str) -> dict:
+def _active_decision_refs(pid: str, now: Optional[float] = None, done_only: bool = False, pending_only: bool = False) -> dict:
+    ts = time.time() if now is None else float(now)
     refs = {}
-
-    def collect(m, allow_unversioned: bool):
-        if not isinstance(m, dict) or m.get('superseded') or not isinstance(m.get('ref'), (list, tuple)):
-            return
-        rt = m.get('ref_ts') if isinstance(m.get('ref_ts'), dict) else {}
-        for r in m['ref']:
-            if r in rt:
+    if not done_only:
+        for _, m in pending_mails(pid):
+            _collect_decision_refs(m, refs, True)
+        doing_d = paths.mail_dir(pid) / 'doing'
+        if doing_d.is_dir():
+            for f in doing_d.glob('*.json'):
                 try:
-                    t_val = float(rt[r])
-                except (TypeError, ValueError):
-                    if not allow_unversioned:
-                        continue
-                    t_val = float('inf')
-            else:
-                if not allow_unversioned:
-                    continue
-                t_val = float('inf')
-            if t_val > refs.get(r, float('-inf')):
-                refs[r] = t_val
-
-    for _, m in pending_mails(pid):
-        collect(m, True)
-    for sub in ('doing', 'done'):
-        sub_d = paths.mail_dir(pid) / sub
-        if sub_d.is_dir():
-            for f in sub_d.glob('*.json'):
-                try:
-                    collect(json.loads(f.read_text(encoding='utf-8')), False)
+                    _collect_decision_refs(json.loads(f.read_text(encoding='utf-8')), refs, False)
                 except (OSError, ValueError):
                     pass
+        if pending_only:
+            return refs
+    done_d = paths.mail_dir(pid) / 'done'
+    if done_d.is_dir():
+        idx_path = _done_refs_file(pid)
+        try:
+            cur_files = {f.name: f for f in done_d.glob('*.json')}
+        except OSError as e:
+            _log_idx_error(idx_path, pid, '扫描 done/ 失败', e, ts)
+            cur_files = {}
+        old_files = {} if not idx_path.exists() else None
+        if old_files is None:
+            try:
+                raw_files = json.loads(idx_path.read_text(encoding='utf-8'))['files']
+                old_files = {str(fn): {str(k): float(v) for k, v in mp.items()} for fn, mp in raw_files.items()}
+            except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+                _log_idx_error(idx_path, pid, '读取失败', e, ts)
+        dirty = old_files is None or any(fn not in cur_files for fn in old_files)
+        new_files = {}
+        for fn, fp in cur_files.items():
+            if old_files is not None and fn in old_files:
+                new_files[fn] = old_files[fn]
+                continue
+            f_refs = {}
+            try:
+                raw = fp.read_text(encoding='utf-8')
+                if '"ref"' in raw:
+                    _collect_decision_refs(json.loads(raw), f_refs, False)
+                new_files[fn], dirty = f_refs, True
+            except ValueError:
+                new_files[fn], dirty = {}, True
+            except OSError as e:
+                if e.errno != errno.ENOENT:
+                    _log_idx_error(idx_path, pid, '读 done/%s 失败' % fn, e, ts)
+        if dirty and (cur_files or old_files is None or old_files):
+            try:
+                _atomic_json(idx_path, {'files': new_files})
+            except OSError as e:
+                _log_idx_error(idx_path, pid, '写入失败', e, ts)
+        for f_refs in new_files.values():
+            for r, t_val in f_refs.items():
+                if t_val > refs.get(r, float('-inf')):
+                    refs[r] = t_val
     return refs
 
 
@@ -517,7 +570,7 @@ def _queue_decision_replies(doc, now):
             _drop_stale_pending_decisions(pid, ts_map, person=person, now=now)
             if now - max(decide._ts(item['answer']) for item, _ in pairs) < decide.QUIET:
                 continue
-            queued_refs = _active_decision_refs(pid)
+            queued_refs = _active_decision_refs(pid, now=now)
             fresh = [item for item, _ in pairs if decide._ts(item['answer']) > queued_refs.get(item['id'], float('-inf'))]
             if fresh:
                 enqueue(pid, decide._delivery_text(fresh), sender='拍板页', kind='decide',
@@ -535,43 +588,45 @@ def _maybe_patrol_console(doc, now):
     want_zong = roster.target_engine(doc, zong)
     if want_zong == 'Agy' and zong.get('engine') != 'Agy':
         align_stamp = paths.cache_dir() / 'agy-console-align-at'
+        if paths.stamp_fresh(align_stamp, now, CONSOLE_ALIGN_INTERVAL):
+            return
         try:
-            if 0 <= now - align_stamp.stat().st_mtime < CONSOLE_ALIGN_INTERVAL:
-                return
-        except OSError:
-            pass
-        try:
-            align_stamp.parent.mkdir(parents=True, exist_ok=True)
-            align_stamp.touch(exist_ok=True)
-            os.utime(str(align_stamp), (now, now))
-        except OSError:
-            pass
+            paths.touch_stamp(align_stamp, now)
+        except OSError as e:
+            _append_failed_log('[%s] 总裁办巡查写对齐戳失败：%s\n' % (time.strftime('%m-%d %H:%M:%S', time.localtime(now)), e))
         res_a, why_a = agyrun.align_person(zong['id'], now=now)
         skip_txt = '' if why_a == agyrun.GRACE_BUSY_SKIP else (why_a if res_a in ('skip', 'fail') else '')
         if agyrun.read_state(zong['id']).get('align_skip', '') != skip_txt:
             try:
                 agyrun.update_state(zong['id'], align_skip=skip_txt)
-            except OSError:
-                pass
+            except OSError as e:
+                _append_failed_log('[%s] 总裁办巡查写状态失败：%s\n' % (time.strftime('%m-%d %H:%M:%S', time.localtime(now)), e))
         return
     if zong.get('engine') != 'Agy' or want_zong != 'Agy' or agyrun.is_busy(zong['id']):
         return
     all_pending = pending_mails(zong['id'])
     if any(m.get('kind') == 'patrol' and '硬盘告急' in str(m.get('text') or '') for _, m in all_pending):
         return
-    try:
-        info = disk.reading(max_age=300, now=now)
-    except OSError:
-        info = None
-    valid = bool(info and not info.get('stale'))
-    urgent = bool(valid and info['avail'] < disk.URGENT_BYTES)
     stamp_file = paths.cache_dir() / 'agy-patrol-at'
     urgent_file = paths.cache_dir() / 'agy-patrol-urgent.json'
+    has_due = any(float(m.get('due') or 0) <= now or m.get('kind') == 'patrol' for _, m in all_pending)
+    stamp_due = not paths.stamp_fresh(stamp_file, now, PATROL_INTERVAL)
+    normal_due = not has_due and stamp_due
+    cached = disk.read_cached(now=now)
+    if (not has_due) and (not stamp_due) and bool(cached and not cached.get('stale')):
+        info = cached
+    else:
+        try:
+            info = disk.reading(max_age=300, now=now)
+        except OSError:
+            info = None
+    valid = bool(info and not info.get('stale'))
+    urgent = bool(valid and info['avail'] < disk.URGENT_BYTES)
     if valid and not urgent:
         try:
             urgent_file.unlink(missing_ok=True)
-        except OSError:
-            pass
+        except OSError as e:
+            _append_failed_log('[%s] 总裁办巡查清告急戳失败：%s\n' % (time.strftime('%m-%d %H:%M:%S', time.localtime(now)), e))
     if urgent:
         try:
             u_doc = json.loads(urgent_file.read_text(encoding='utf-8'))
@@ -581,14 +636,8 @@ def _maybe_patrol_console(doc, now):
                 return
         except (OSError, ValueError, TypeError, AttributeError):
             pass
-    else:
-        if any(float(m.get('due') or 0) <= now or m.get('kind') == 'patrol' for _, m in all_pending):
-            return
-        try:
-            if 0 <= now - stamp_file.stat().st_mtime < PATROL_INTERVAL:
-                return
-        except OSError:
-            pass
+    elif not normal_due:
+        return
     if info is None:
         disk_line = '硬盘读数：读数过期（暂无可用读数，本次测量失败）'
     elif info.get('stale'):
@@ -596,14 +645,12 @@ def _maybe_patrol_console(doc, now):
         disk_line = '硬盘读数：读数过期（上次 %s 量，超过 10 分钟未更新）' % hms
     else:
         disk_line = '硬盘读数：' + disk.format_line(info)
-    stamp_file.parent.mkdir(parents=True, exist_ok=True)
-    stamp_file.touch(exist_ok=True)
-    os.utime(str(stamp_file), (now, now))
-    if urgent:
-        _atomic_json(urgent_file, {'disk_at': float(info['at']), 'sent_at': now})
     head = '【定时巡查 · 硬盘告急】' if urgent else '【定时巡查】'
     enqueue(zong['id'], '%s\n%s\n照 %s 做。' % (head, disk_line, PATROL_RULE_FILE),
             sender='系统巡查', kind='patrol', now=now, prepend=urgent)
+    paths.touch_stamp(stamp_file, now)
+    if urgent:
+        _atomic_json(urgent_file, {'disk_at': float(info['at']), 'sent_at': now})
 
 
 def deliver_tick(now=None) -> list:
@@ -619,15 +666,23 @@ def deliver_tick(now=None) -> list:
             if e.errno in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK):
                 return []
             raise
+        agyrun.flush_pending_decision_marks()
         try:
             doc = roster.load()
         except roster.LOAD_ERRORS:
             return []
         _reap_crashed_turns(doc, now)
         _queue_decision_replies(doc, now)
-        _maybe_patrol_console(doc, now)
-        doc = roster.load()
+        try:
+            _maybe_patrol_console(doc, now)
+        except OSError as e:
+            _append_failed_log('[%s] 总裁办巡查异常：%s\n' % (time.strftime('%m-%d %H:%M:%S', time.localtime(now)), e))
+        try:
+            doc = roster.load()
+        except roster.LOAD_ERRORS:
+            return []
         convs_checked, active_convs = False, None   # 本拍最多查一次 agy 活跃会话
+        claude_hot = None
         actions = []
         for p in roster.people(doc):
             if p.get('role') == 'helper':
@@ -641,7 +696,10 @@ def deliver_tick(now=None) -> list:
             if not due:
                 continue
             skip_txt = ''
-            if roster.target_engine(doc, p) == 'Agy':   # 切回 Claude 要新开会话、结果不确定，只由显式动作触发
+            did_align = False
+            want_eng = roster.target_engine(doc, p)
+            if want_eng == 'Agy' and p.get('engine', 'Claude') != want_eng:   # 切回 Claude 要新开会话、结果不确定，只由显式动作触发
+                did_align = True
                 res_a, why_a = agyrun.align_person(p['id'], now=now)
                 skip_txt = '' if why_a == agyrun.GRACE_BUSY_SKIP else (why_a if res_a in ('skip', 'fail') else '')
             if agyrun.read_state(p['id']).get('align_skip', '') != skip_txt:   # 任务栏那行看得见为什么还没切；切上了、不用切了就清掉
@@ -649,7 +707,7 @@ def deliver_tick(now=None) -> list:
                     agyrun.update_state(p['id'], align_skip=skip_txt)
                 except OSError:
                     pass
-            doc_cur = roster.load()
+            doc_cur = roster.load() if did_align else doc
             cur = roster.by_id(doc_cur, p['id'])
             if not cur:
                 continue
@@ -679,10 +737,11 @@ def deliver_tick(now=None) -> list:
                     agyrun.update_state(cur['id'], last_state='error', last_error='后台起 agy-run 失败')
                     actions.append(('agy-run-fail', cur['id']))
             else:
-                lim = org.effective_limits(render.read_limits(), org.cached(), now)
-                hot = any(pct is not None and pct >= resume.HOT and not (rst and now >= rst)
-                          for pct, rst in (lim['five'], lim['week']))
-                if hot:
+                if claude_hot is None:
+                    lim = org.effective_limits(render.read_limits(), org.cached(), now)
+                    claude_hot = any(pct is not None and pct >= resume.HOT and not (rst and now >= rst)
+                                     for pct, rst in (lim['five'], lim['week']))
+                if claude_hot:
                     continue
                 moved_files = []
                 texts = []
@@ -717,8 +776,9 @@ def deliver_tick(now=None) -> list:
                 else:
                     res, detail = 'skip', '对方当前没有 Claude 会话 ID（不自动新建会话）'
                 if res in ('woke', 'copy'):
-                    for dst, m in moved_files:
+                    for dst, _ in moved_files:
                         move_mail(dst, 'done')
+                    for _, m in moved_files:
                         if m.get('ref'):   # 拍板信：标已送达，decide.deliver 不再送一遍
                             agyrun.mark_decision_refs(m['ref'], delivered=True, ref_ts=m.get('ref_ts'))
                     actions.append(('claude-deliver', cur['id']))
@@ -735,9 +795,9 @@ def deliver_tick(now=None) -> list:
                         _atomic_json(dst, m)
                         too_long = now - float(m['first_try']) > DELIVER_GIVE_UP
                         if int(m.get('tries') or 0) >= MAX_DELIVER_TRIES or too_long:
+                            f_dst = move_mail(dst, 'failed') or dst
                             if m.get('ref'):
                                 agyrun.mark_decision_refs(m['ref'], delivered=False, failed=True, ref_ts=m.get('ref_ts'))
-                            f_dst = move_mail(dst, 'failed') or dst
                             _log_mail_failure(cur, ('超过 6 小时还没送进去：' if too_long else '') + detail, f_dst, now)
                         else:
                             move_mail(dst, '')
@@ -777,6 +837,9 @@ def _ref_delivered(item_id) -> bool:
 def has_mail_work(now: float) -> bool:
     """平时模式（全员 Claude 且没有到期的待处理信、没有断轮信件）返回 False，做到零新增进程、零新增联网。
     只看花名册在岗、非外包的人（送信和收拾断轮也只管他们），只认读得出的信；还没到期的不算，到点自然变 True。"""
+    from . import agyrun
+    if agyrun.pending_decision_marks_file().exists():
+        return True
     try:
         doc = roster.load()
     except roster.LOAD_ERRORS:
@@ -802,20 +865,16 @@ def maybe_start(now=None) -> bool:
     lock = paths.cache_dir() / 'mail-start.lock'
     stamp = paths.cache_dir() / 'mail-at'
     try:
-        if not has_mail_work(now):
+        if paths.stamp_fresh(stamp, now, DELIVER_INTERVAL):
             return False
         lock.parent.mkdir(parents=True, exist_ok=True)
         with open(str(lock), 'a') as f:
             fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            try:
-                if 0 <= now - stamp.stat().st_mtime < DELIVER_INTERVAL:
-                    return False
-            except OSError:
-                pass
+            if paths.stamp_fresh(stamp, now, DELIVER_INTERVAL) or not has_mail_work(now):
+                return False
             cmd = os.environ.get('COMPANY_MAIL_DELIVER')
             argv = shlex.split(cmd) if cmd else [sys.executable, str(paths.repo() / 'bin' / 'superclaude'), 'mail-deliver']
-            stamp.touch(exist_ok=True)
-            os.utime(str(stamp), (now, now))
+            paths.touch_stamp(stamp, now)
             return bool(argv and ext.start_detached(argv))
     except (OSError, ValueError):
         return False

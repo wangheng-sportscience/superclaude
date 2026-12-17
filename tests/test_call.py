@@ -97,56 +97,6 @@ class TestCall(Case):
         self.assertTrue(lines[0].startswith('没派出去'), lines[0])
         self.assertIn('没派出去', lines[-1]); self.assertIn('示例App-iOS 开发', lines[-1])
 
-    def test_online_records_hand_delivery_but_not_expect(self):
-        # 记下「要 leader 亲手送」的这单，巡查好核对方收没收到；不记 expect_at，免得任务栏把没送到的显示成「没交汇报」
-        t0 = time.time(); code, msg = call.call('iOS', '修一个崩溃')
-        p = roster.by_id(roster.load(), 'app-ios')
-        self.assertEqual(code, 3); self.assertNotIn('expect_at', p)
-        self.assertIn(p['hand_report'], msg); self.assertEqual(os.path.dirname(p['hand_report']), str(paths.reports_dir('app-ios')))
-        self.assertTrue(t0 <= p['hand_at'] <= time.time())
-
-    def test_successful_dispatch_clears_hand_delivery(self):
-        roster.update(lambda d: roster.by_id(d, 'app-3d').update(hand_report='/x/r.md', hand_at=1.0))
-        self.transcript(OLD3D, 1000)
-        code, msg = call.call('美术', '接着量')
-        p = roster.by_id(roster.load(), 'app-3d')
-        self.assertEqual(code, 0, msg); self.assertNotIn('hand_report', p); self.assertNotIn('hand_at', p)
-
-    def hand(self, pid, sid, ago, said=None, wrote=False):
-        report = str(paths.reports_dir(pid) / '20261213-003252.md')
-        roster.update(lambda d: roster.by_id(d, pid).update(hand_report=report, hand_at=time.time() - ago))
-        if said is not None:
-            d = paths.projects_dir() / '-Users-x'; d.mkdir(parents=True, exist_ok=True)
-            (d / (sid + '.jsonl')).write_text(json.dumps({'type': 'user', 'message': {'content': said}}, ensure_ascii=False) + '\n', encoding='utf-8')
-        if wrote:
-            paths.reports_dir(pid).mkdir(parents=True, exist_ok=True); open(report, 'w').write('做完了\n')
-        return report
-
-    def test_undelivered_lists_hand_delivery_missing_from_callee_transcript(self):
-        sid = roster.by_id(roster.load(), 'app-ios')['sid']
-        self.hand('app-ios', sid, 15 * 60, said='别的事')
-        got = call.undelivered(roster.load())
-        self.assertEqual([(p['id'], m) for p, m in got], [('app-ios', 15)])
-
-    def test_undelivered_finds_delivery_far_from_transcript_tail(self):
-        # 12-13 实测：UI 设计的记录 547 MB，补发那条 20 分钟后就不在最后 8 MB 里了
-        sid = roster.by_id(roster.load(), 'app-ios')['sid']
-        r = self.hand('app-ios', sid, 15 * 60, said='汇报写进 %s 。' % paths.reports_dir('app-ios').joinpath('20261213-003252.md'))
-        path = paths.projects_dir() / '-Users-x' / (sid + '.jsonl')
-        with open(path, 'a') as f:
-            f.write(('{"type":"assistant","pad":"%s"}\n' % ('x' * 1000)) * 9000)
-        self.assertEqual(call.undelivered(roster.load()), [])
-
-    def test_undelivered_skips_received_written_too_new_or_too_old(self):
-        sid = roster.by_id(roster.load(), 'app-ios')['sid']
-        for case in (dict(ago=15 * 60, said='任务…汇报写进 {r} 。'), dict(ago=15 * 60, said='别的', wrote=True),
-                     dict(ago=3 * 60, said='别的'), dict(ago=30 * 3600, said='别的')):
-            r = str(paths.reports_dir('app-ios') / '20261213-003252.md')
-            if 'said' in case: case['said'] = case['said'].format(r=r)
-            self.hand('app-ios', sid, **case)
-            self.assertEqual(call.undelivered(roster.load()), [], case)
-            if os.path.exists(r): os.unlink(r)
-
     def test_wake_short_session(self):
         self.transcript(OLD3D, 150000)
         t0 = time.time(); code, msg = call.call('美术', '接着量')
@@ -244,13 +194,13 @@ class TestCall(Case):
 
     def test_brief_without_back_drops_item_3(self):
         p = roster.by_id(roster.load(), 'app-3d')
-        text = call.brief('任务', p, None, None, '/r.md', '/p.md')
+        text = call.brief('任务', p, None, '/r.md', '/p.md')
         self.assertIn('「老板」派给你的', text); self.assertNotIn('跨会话消息', text)
         self.assertIn('2. 更新岗位文件', text); self.assertNotIn('\n3. ', text)
 
     def test_brief_asks_for_command_output_as_evidence(self):
         p = roster.by_id(roster.load(), 'app-3d')
-        text = call.brief('任务', p, None, None, '/r.md', '/p.md')
+        text = call.brief('任务', p, None, '/r.md', '/p.md')
         self.assertIn('贴实际跑的命令和输出原文', text); self.assertIn('只写「测过了」不算', text)
 
     def test_call_reminds_when_task_has_no_acceptance(self):
@@ -262,7 +212,7 @@ class TestCall(Case):
     def test_brief_reports_via_find_not_fixed_name(self):
         doc = roster.load(); caller = roster.by_id(doc, 'app-1') or roster.by_sid(doc, LEADER)
         p = roster.by_id(doc, 'app-3d')
-        text = call.brief('任务', p, caller, '示例App', '/r.md', '/p.md')
+        text = call.brief('任务', p, caller, '/r.md', '/p.md')
         self.assertIn('superclaude find %s' % caller['id'], text)
         self.assertNotIn('示例App', text)
 
@@ -807,6 +757,165 @@ class TestCall(Case):
         self.assertEqual(code_new, 0)
         self.assertEqual(roster.find(roster.load(), 'App 开发部', '文案')['model'], 'claude-opus-5-5-high')
 
+    def test_2_3_roster_error_or_deleted_person_after_enqueue_reports_queued(self):
+        from company import mail
+        # 1. Claude 在线窗口亲手送分支：刚被删人时不抛 AttributeError
+        real_update = roster.update
+
+        def drop_then_update(fn):
+            doc = roster.load()
+            doc['people'] = [x for x in doc['people'] if x['id'] != 'app-ios']
+            fn(doc)
+            return doc
+
+        with mock.patch.object(roster, 'update', side_effect=drop_then_update):
+            code_hand, msg_hand = call.call('iOS', '修一个崩溃')
+        self.assertEqual(code_hand, 3, msg_hand)
+
+        # 2. 已在 Agy 的人：入队后 roster.update 抛 OSError，不带 traceback 退出，且说清信已入队、别再叫一次
+        roster.update(lambda d: (
+            next(x for x in d['depts'] if x['name'] == 'App 开发部').update(engine='Agy'),
+            roster.by_id(d, 'app-3d').update(engine='Agy', sid='5b140000-1111-4222-8333-000000000231'),
+        ))
+        with mock.patch.object(roster, 'update', side_effect=OSError('花名册盘满')):
+            code_agy, msg_agy = call.call('美术', '导出模型。验收：ls')
+        self.assertEqual(code_agy, 0, msg_agy)
+        self.assertEqual(len(mail.pending_mails('app-3d')), 1)
+        self.assertIn('信箱', msg_agy)
+        self.assertIn('别再叫一次', msg_agy)
+        self.assertIn('花名册盘满', msg_agy)
+
+        # 3. 新建 Agy 员工：add_staff 成功，入队后记汇报时抛 OSError
+        n = []
+
+        def fail_second(fn):
+            n.append(1)
+            if len(n) == 2:
+                raise OSError('第二次写盘失败')
+            return real_update(fn)
+
+        with mock.patch.object(roster, 'update', side_effect=fail_second):
+            code_new, msg_new = call.call('新员工甲', '写文档。验收：cat')
+        self.assertEqual(code_new, 0, msg_new)
+        self.assertIn('信箱', msg_new)
+        self.assertIn('别再叫一次', msg_new)
+        self.assertIn('第二次写盘失败', msg_new)
+
+        # 4. Agy 调用者叫在线 Claude 同事：代投信箱后 roster.update 抛 OSError
+        roster.update(lambda d: (
+            next(x for x in d['depts'] if x['name'] == 'App 开发部').pop('engine', None),
+            roster.by_id(d, 'app').update(engine='Agy', sid='5b140000-1111-4222-8333-000000000232'),
+        ))
+        os.environ.pop('CLAUDE_CODE_SESSION_ID', None)
+        os.environ['ANTIGRAVITY_CONVERSATION_ID'] = '5b140000-1111-4222-8333-000000000232'
+        with mock.patch.object(roster, 'update', side_effect=OSError('代投后写盘失败')):
+            code_proxy, msg_proxy = call.call('iOS', '修一个崩溃。验收：pytest')
+        self.assertEqual(code_proxy, 0, msg_proxy)
+        self.assertEqual(len(mail.pending_mails('app-ios')), 1)
+        self.assertIn('信箱', msg_proxy)
+        self.assertIn('别再叫一次', msg_proxy)
+        self.assertIn('代投后写盘失败', msg_proxy)
+
+    def test_2_1_align_back_to_claude_refreshes_snapshot_and_never_starts_duplicate_session(self):
+        from company import agyrun
+        self.fake_home()
+        aligned_sid = 'ee112233-0000-4000-8000-000000000211'
+        roster.update(lambda d: roster.by_id(d, 'app-3d').update(
+            engine='Agy', sid='5b140000-1111-4222-8333-000000000211', model='gemini-4-neon-xhigh'))
+        # 初始 agents.json 里只有 leader（没有 aligned_sid）
+        self.fake('agents.json', json.dumps([self.agents[0]]))
+        real_bg_new = call.ext.bg_new
+        bg_new_calls = []
+
+        def spawn_and_register(name, prompt=None, model=None, effort=None, remote=False):
+            bg_new_calls.append(name)
+            self.fake('bg_out', 'backgrounded · ee112233')
+            self.fake('agents.json', json.dumps([
+                self.agents[0],
+                {'kind': 'background', 'state': 'working', 'status': 'busy', 'id': 'ee112233',
+                 'sessionId': aligned_sid, 'name': name, 'pid': 701},
+            ]))
+            return real_bg_new(name, prompt, model, effort, remote)
+
+        with mock.patch.object(call.ext, 'bg_new', side_effect=spawn_and_register):
+            code, msg = call.call('美术', '切回后派活。验收：pytest')
+        # 对齐已起了一份新 Claude 会话在跑交接，绝不能再起第二份
+        self.assertEqual(len(bg_new_calls), 1, msg)
+        self.assertEqual(code, 0, msg)
+        self.assertEqual(roster.by_id(roster.load(), 'app-3d')['sid'], aligned_sid)
+
+        # 就算对齐起出的新会话还没出现在 agents.json 且尚无对话记录，刚对齐过也不能再走 new 分支多开一份
+        aligned_sid2 = 'ee112233-0000-4000-8000-000000000212'
+        roster.update(lambda d: roster.by_id(d, 'app-3d').update(
+            engine='Agy', sid='5b140000-1111-4222-8333-000000000212', model='gemini-4-neon-xhigh'))
+        self.fake('agents.json', json.dumps([self.agents[0]]))
+
+        def fake_align(pid, **kw):
+            roster.update(lambda d: roster.by_id(d, pid).update(
+                engine='Claude', model='sonnet', session='App 开发部-美术-1217-0700', sid=aligned_sid2))
+            return 'aligned', '已切回'
+
+        bg_new_calls2 = []
+        with mock.patch.object(agyrun, 'align_unlocked', side_effect=fake_align), \
+                mock.patch.object(call.ext, 'bg_new', side_effect=lambda *a, **kw: (bg_new_calls2.append(a), 'ab12cd34')[1]):
+            code2, msg2 = call.call('美术', '切回尚未落盘时派活。验收：pytest')
+        self.assertEqual(bg_new_calls2, [], msg2)
+        self.assertEqual(code2, 0, msg2)
+        self.assertIn('App 开发部-美术-1217-0700', msg2)
+
+    def test_a2_1_align_back_to_claude_enqueues_mail_without_second_session(self):
+        from company import agyrun, mail
+        self.fake_home()
+        aligned_sid = 'ee112233-0000-4000-8000-00000000a201'
+        roster.update(lambda d: roster.by_id(d, 'app-3d').update(
+            engine='Agy', sid='5b140000-1111-4222-8333-00000000a201', model='gemini-4-neon-xhigh'))
+        self.fake('agents.json', json.dumps([self.agents[0]]))
+        real_bg_new = call.ext.bg_new
+        bg_new_calls = []
+
+        def spawn_and_register(name, prompt=None, model=None, effort=None, remote=False):
+            bg_new_calls.append(name)
+            self.fake('bg_out', 'backgrounded · ee112233')
+            self.fake('agents.json', json.dumps([
+                self.agents[0],
+                {'kind': 'background', 'state': 'working', 'status': 'busy', 'id': 'ee112233',
+                 'sessionId': aligned_sid, 'name': name, 'pid': 711},
+            ]))
+            return real_bg_new(name, prompt, model, effort, remote)
+
+        with mock.patch.object(call.ext, 'bg_new', side_effect=spawn_and_register):
+            code, msg = call.call('美术', '切回后投信箱派活。验收：pytest')
+
+        # 1. 对齐只起了一份新 Claude 后台会话，绝不起第二份会话
+        self.assertEqual(len(bg_new_calls), 1, msg)
+        # 2. 任务已投进对方信箱并返回 0，照实说明「已投进信箱，等刚起的后台会话交接完再送」，不误报「窗口正开着」
+        self.assertEqual(code, 0, msg)
+        self.assertIn('已投进信箱，等刚起的后台会话交接完再送', msg)
+        self.assertNotIn('窗口正开着', msg)
+        pending = mail.pending_mails('app-3d')
+        self.assertEqual(len(pending), 1)
+        self.assertIn('切回后投信箱派活。验收：pytest', pending[0][1]['text'])
+
+        # 刚起的后台会话还没落进 agents.json 时同样不起第二份会话且把任务投进信箱
+        aligned_sid2 = 'ee112233-0000-4000-8000-00000000a202'
+        roster.update(lambda d: roster.by_id(d, 'app-3d').update(
+            engine='Agy', sid='5b140000-1111-4222-8333-00000000a202', model='gemini-4-neon-xhigh'))
+        self.fake('agents.json', json.dumps([self.agents[0]]))
+
+        def fake_align(pid, **kw):
+            roster.update(lambda d: roster.by_id(d, pid).update(
+                engine='Claude', model='sonnet', session='App 开发部-美术-1217-0800', sid=aligned_sid2))
+            return 'aligned', '已切回'
+
+        bg_new_calls2 = []
+        with mock.patch.object(agyrun, 'align_unlocked', side_effect=fake_align), \
+                mock.patch.object(call.ext, 'bg_new', side_effect=lambda *a, **kw: (bg_new_calls2.append(a), 'ab12cd34')[1]):
+            code2, msg2 = call.call('美术', '第二封切回派活。验收：pytest')
+        self.assertEqual(bg_new_calls2, [], msg2)
+        self.assertEqual(code2, 0, msg2)
+        self.assertIn('已投进信箱，等刚起的后台会话交接完再送', msg2)
+        self.assertEqual(len(mail.pending_mails('app-3d')), 2)
+
 class TestReconnect(Case):
     sid = LEADER
     job = sid[:8]
@@ -833,7 +942,7 @@ class TestReconnect(Case):
 
     def test_live_idle_background_stops_waits_and_wakes_without_prompt(self):
         self.fake('stop_clears', '')
-        with mock.patch.object(call.os, 'kill', side_effect=ProcessLookupError), \
+        with mock.patch.object(os, 'kill', side_effect=ProcessLookupError), \
                 mock.patch.object(call.time, 'sleep', return_value=None):
             result, message = call.restart_idle(self.person)
         self.assertEqual(result, 'woke', message)
@@ -853,7 +962,7 @@ class TestReconnect(Case):
         # 真 leader 报完事等他回话时就是 state=blocked、status=idle（11-28 数据组、某部门实测）：送回话要叫的正是它
         self.set_agent(state='blocked')
         self.fake('stop_clears', '')
-        with mock.patch.object(call.os, 'kill', side_effect=ProcessLookupError), \
+        with mock.patch.object(os, 'kill', side_effect=ProcessLookupError), \
                 mock.patch.object(call.time, 'sleep', return_value=None):
             result, message = call.restart_idle(self.person, '他的回话')
         self.assertEqual(result, 'woke', message)

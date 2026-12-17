@@ -78,6 +78,15 @@ class TestPatrolConsoleMail(Case):
             mail.deliver_tick(now=t0 + 4000)
         self.assertEqual(mail.pending_mails('zongkong'), [])
 
+    def test_pinned_claude_console_is_not_auto_aligned_to_agy(self):
+        roster.update(lambda d: (d.update(engine='Agy'), roster.by_id(d, 'zongkong').update(engine_pin='Claude')))
+        with mock.patch('company.agyrun.align_person') as al, \
+                mock.patch.object(ext, 'start_detached', return_value=4242):
+            mail.deliver_tick(now=1700030000.0)
+        al.assert_not_called()
+        self.assertEqual(roster.by_id(roster.load(), 'zongkong').get('engine', 'Claude'), 'Claude')
+        self.assertEqual(mail.pending_mails('zongkong'), [])
+
     def test_patrol_calls_disk_reading_max_age_300_and_reports_stale_honestly(self):
         t0 = 1700020000.0
         roster.update(lambda d: (
@@ -243,4 +252,162 @@ class TestPatrolConsoleMail(Case):
             # 时钟回拨（now < 时间戳）：0 <= now - t < 60 为假，不卡死
             mail.deliver_tick(now=t0 - 100.0)
             self.assertEqual(spy_align.call_count, 3)
+
+    def test_1_5_and_2_2_mark_decision_refs_oserror_logged_without_aborting_deliver_tick(self):
+        from company import call, decide
+        t0 = 1700200000.0
+        item_path = decide._item_path('app-1')
+        item_path.parent.mkdir(parents=True, exist_ok=True)
+        decide._write(item_path, {
+            'id': 'app-1', 'pid': 'app', 'state': 'answered', 'delivered': False,
+            'answer': {'choice': 'A', 'ts': t0 - 120},
+        })
+        roster.update(lambda d: (
+            next(x for x in d['depts'] if x['name'] == '数据专项组').update(engine='Agy'),
+            roster.by_id(d, 'food').update(engine='Agy', sid='5b140000-1111-4222-8333-000000000904'),
+        ))
+        self.fake('agy_conv_list', 'Saved conversations: 0\n')
+        mail.enqueue('app', '拍板回话一', sender='拍板页', kind='decide',
+                     ref=['app-1'], ref_ts={'app-1': t0 - 120}, now=t0 - 20)
+        mail.enqueue('app', '第二封普通信', sender='老板', now=t0 - 10)
+        mail.enqueue('food', '给数据组的信', sender='老板', now=t0 - 5)
+
+        with mock.patch.object(call, 'restart_idle', return_value=('woke', '重连了')), \
+                mock.patch.object(decide, '_write', side_effect=OSError('decisions 目录写满了')), \
+                mock.patch.object(ext, 'start_detached', return_value=4242):
+            acts = mail.deliver_tick(now=t0)
+
+        self.assertIn(('claude-deliver', 'app'), acts)
+        self.assertIn(('agy-run', 'food'), acts)
+        self.assertEqual(list((paths.mail_dir('app') / 'doing').glob('*.json')), [])
+        self.assertEqual(len(list((paths.mail_dir('app') / 'done').glob('*.json'))), 2)
+        self.assertIn('decisions 目录写满了', mail._failed_log().read_text(encoding='utf-8'))
+
+    def test_2_4_patrol_oserror_does_not_block_mail_delivery(self):
+        t0 = 1700300000.0
+        self.write_disk(12.0, 8.0, t0 - 10)
+        roster.update(lambda d: (
+            d.update(engine='Agy'),
+            roster.by_id(d, 'zongkong').update(engine='Agy', sid='5b140000-1111-4222-8333-000000000905'),
+            roster.by_id(d, 'app').update(engine='Agy', sid='5b140000-1111-4222-8333-000000000906'),
+        ))
+        self.fake('agy_conv_list', 'Saved conversations: 0\n')
+        mail.enqueue('app', '紧要工作信', sender='老板', now=t0 - 5)
+
+        with mock.patch.object(mail.os, 'utime', side_effect=OSError('缓存目录只读')), \
+                mock.patch.object(ext, 'start_detached', return_value=4242):
+            acts = mail.deliver_tick(now=t0)
+        self.assertIn(('agy-run', 'app'), acts)
+
+        mail.enqueue('app', '第二封工作信', sender='老板', now=t0 + 1)
+        with mock.patch.object(mail, '_maybe_patrol_console', side_effect=OSError('巡查异常')), \
+                mock.patch.object(ext, 'start_detached', return_value=4242):
+            acts2 = mail.deliver_tick(now=t0 + 20)
+        self.assertIn(('agy-run', 'app'), acts2)
+
+    def test_a2_3_mark_decision_refs_retry_prevents_duplicate_delivery_and_marks_delivered(self):
+        from company import call, decide
+        t0 = 1700400000.0
+        paths.usage_file().write_text('{}', encoding='utf-8')
+        item_path = decide._item_path('app-23')
+        item_path.parent.mkdir(parents=True, exist_ok=True)
+        item = {
+            'id': 'app-23', 'pid': 'app', 'title': '拍板事项',
+            'options': [{'key': 'A', 'label': '方案A'}],
+            'state': 'answered', 'delivered': False,
+            'answer': {'choice': 'A', 'ts': t0 - 120},
+        }
+        decide._write(item_path, item)
+        mail.enqueue('app', decide._delivery_text([item]), sender='拍板页', kind='decide',
+                     ref=['app-23'], ref_ts={'app-23': t0 - 120}, now=t0 - 20)
+
+        # 第一拍：已送进 Claude 会话，但 mark_decision_refs 写盘失败一次
+        with mock.patch.object(call, 'restart_idle', return_value=('woke', '重连了')) as spy_wake, \
+                mock.patch.object(decide, '_push'):
+            with mock.patch.object(decide, '_write', side_effect=OSError('decisions 写盘失败一次')):
+                acts = mail.deliver_tick(now=t0)
+            self.assertIn(('claude-deliver', 'app'), acts)
+            self.assertEqual(spy_wake.call_count, 1)
+            self.assertFalse(decide._read(item_path)['delivered'])
+
+            # 盘恢复后：即使 decide.deliver 先跑，也不能再送第二遍，且最终标上 delivered=True
+            with mock.patch.object(decide, 'sync', side_effect=lambda *a: decide._items()), \
+                    mock.patch.object(call, 'history_tokens', return_value=1000):
+                out_d = decide.deliver(now=t0 + 10)
+            self.assertEqual(out_d, [])
+            self.assertEqual(spy_wake.call_count, 1)
+            self.assertTrue(decide._read(item_path)['delivered'])
+
+        # 另一顺序：失败一次后下一拍 deliver_tick 先跑，也自动完成补标
+        item_path2 = decide._item_path('app-24')
+        item2 = dict(item, id='app-24')
+        decide._write(item_path2, item2)
+        mail.enqueue('app', decide._delivery_text([item2]), sender='拍板页', kind='decide',
+                     ref=['app-24'], ref_ts={'app-24': t0 - 120}, now=t0 + 15)
+        with mock.patch.object(call, 'restart_idle', return_value=('woke', '重连了')) as spy_wake2, \
+                mock.patch.object(decide, '_push'):
+            with mock.patch.object(decide, '_write', side_effect=OSError('第二次写盘失败')):
+                mail.deliver_tick(now=t0 + 20)
+            self.assertFalse(decide._read(item_path2)['delivered'])
+            self.assertTrue(mail.has_mail_work(t0 + 30))
+            mail.deliver_tick(now=t0 + 30)
+            self.assertTrue(decide._read(item_path2)['delivered'])
+            self.assertEqual(spy_wake2.call_count, 1)
+
+    def test_a2_14_patrol_oserror_logged_once_outer_and_stamp_after_enqueue(self):
+        t0 = 1700450000.0
+        self.write_disk(12.0, 8.0, t0 - 10)
+        roster.update(lambda d: (
+            d.update(engine='Agy'),
+            roster.by_id(d, 'zongkong').update(engine='Agy', sid='5b140000-1111-4222-8333-00000000a214'),
+        ))
+        self.fake('agy_conv_list', 'Saved conversations: 0\n')
+        stamp = paths.cache_dir() / 'agy-patrol-at'
+
+        # 1. enqueue 抛 OSError：外层记一行到 mail-failed.log，且巡查戳未提前刷新
+        with mock.patch.object(mail, 'enqueue', side_effect=OSError('信箱盘满入队失败')), \
+                mock.patch.object(ext, 'start_detached', return_value=4242):
+            mail.deliver_tick(now=t0)
+        self.assertFalse(stamp.exists())
+        log_txt = mail._failed_log().read_text(encoding='utf-8')
+        self.assertEqual(log_txt.count('信箱盘满入队失败'), 1)
+
+        # 2. 下一拍盘恢复（仅过 10 秒，不必等 30 分钟）：立即补投巡查信并刷巡查戳
+        with mock.patch.object(ext, 'start_detached', return_value=4242):
+            mail.deliver_tick(now=t0 + 10)
+        self.assertEqual(len(mail.pending_mails('zongkong')), 1)
+        self.assertTrue(stamp.exists())
+
+        # 3. pending_mails 抛 OSError：同样由外层兜住并记入 mail-failed.log
+        real_pending = mail.pending_mails
+
+        def fail_zong_once(pid, *a, **kw):
+            if pid == 'zongkong' and not getattr(fail_zong_once, 'done', False):
+                fail_zong_once.done = True
+                raise OSError('总裁办信箱暂时不可读')
+            return real_pending(pid, *a, **kw)
+
+        with mock.patch.object(mail, 'pending_mails', side_effect=fail_zong_once), \
+                mock.patch.object(ext, 'start_detached', return_value=4242):
+            mail.deliver_tick(now=t0 + 20)
+        self.assertIn('总裁办信箱暂时不可读', mail._failed_log().read_text(encoding='utf-8'))
+
+    def test_a2_15_deliver_tick_handles_roster_load_error_after_patrol(self):
+        t0 = 1700460000.0
+        mail.enqueue('app', '待送任务', sender='老板', now=t0 - 5)
+        real_load = roster.load
+        calls = [0]
+
+        def flaky_load():
+            calls[0] += 1
+            if calls[0] == 2:
+                raise roster.RosterError('巡查后花名册损坏')
+            return real_load()
+
+        with mock.patch.object(roster, 'load', side_effect=flaky_load):
+            acts = mail.deliver_tick(now=t0)
+        self.assertEqual(acts, [])
+        self.assertEqual(len(mail.pending_mails('app')), 1)
+
+
 

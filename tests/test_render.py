@@ -16,12 +16,12 @@ class TestRender(Case):
 
     def test_row_order(self):
         kinds = [(r['kind'], r.get('text', '')) for r in self.rows(outside=2)]
-        self.assertEqual(kinds[:11], [('blank', ''), ('head', 'SuperCompany'), ('logo', 'claude × agy'), ('logo', ''), ('blank', ''),   # 像素标志上下各空一行
+        self.assertEqual(kinds[:11], [('blank', ''), ('head', 'SuperCompany'), ('logo', 'Claude × Agy'), ('logo', ''), ('blank', ''),   # 像素标志上下各空一行
                                      ('person', '总裁办公室'), ('blank', ''),
                                      ('dept', 'App 开发部'), ('person', 'leader'), ('person', 'iOS'), ('person', '美术')])
-        self.assertEqual(kinds[-4:], [('blank', ''), ('outside', '任务栏以外还有 2 个在等你'), ('blank', ''), ('jump', '＋ 加人、改任务栏：跟总裁办公室说')])
-        self.assertEqual([r['text'] for r in self.rows() if r['kind'] == 'outside'], ['全部会话'])   # 没人等也常驻
-        self.assertEqual(self.rows()[-1]['pid'], 'zongkong')
+        self.assertEqual(kinds[-2:], [('blank', ''), ('outside', '任务栏以外还有 2 个在等你')])
+        self.assertEqual([r['text'] for r in self.rows() if r['kind'] == 'outside'], [])
+        self.assertEqual(self.rows(outside=2)[-1]['pid'], '_outside')
 
     def test_supercompany_pixel_logo_header_colors_and_widths(self):
         rows = self.rows(outside=2)
@@ -31,7 +31,7 @@ class TestRender(Case):
         self.assertEqual((render.dw(p0), render.dw(p1), render.dw(p2)), (36, 36, 36))
         self.assertTrue(p0.startswith('  ▄█▄▄█▄ SuperCompany '), p0)
         self.assertIn('等你回话 3', p0)
-        self.assertTrue(p1.startswith('  ▀▀▀▀▀▀ claude × agy'), p1)
+        self.assertTrue(p1.startswith('  ▀▀▀▀▀▀ Claude × Agy'), p1)
         self.assertTrue(p2.startswith('   █▀▀█ '), p2)
         self.assertIn('\x1b[48;2;', h1)   # 半块像素双色前景+背景渲染
         # 无右侧徽标时门槛：slot 0 在 22 列起走宽版（21 列走窄版），slot 1/2 在 21 列起走宽版（20 列走窄版）
@@ -39,8 +39,8 @@ class TestRender(Case):
         clean_rows = self.rows(outside=0)
         self.assertTrue(render.plain(render.render_line(clean_rows[1], 21, None, False)).startswith(' SuperCompany'))
         self.assertEqual(render.plain(render.render_line(clean_rows[1], 22, None, False)), '  ▄█▄▄█▄ SuperCompany ')
-        self.assertTrue(render.plain(render.render_line(clean_rows[2], 20, None, False)).startswith(' claude×agy'))
-        self.assertEqual(render.plain(render.render_line(clean_rows[2], 21, None, False)), '  ▀▀▀▀▀▀ claude × agy')
+        self.assertTrue(render.plain(render.render_line(clean_rows[2], 20, None, False)).startswith(' Claude×Agy'))
+        self.assertEqual(render.plain(render.render_line(clean_rows[2], 21, None, False)), '  ▀▀▀▀▀▀ Claude × Agy')
         self.assertEqual(render.plain(render.render_line(clean_rows[3], 20, None, False)), '─' * 20)
         self.assertTrue(render.plain(render.render_line(clean_rows[3], 21, None, False)).startswith('   █▀▀█ '))
         for width in (1, 5, 10, 19, 20, 21, 22, 24, 36, 60):
@@ -53,15 +53,15 @@ class TestRender(Case):
         sp0 = render.plain(render.render_line(srows[1], 36, 'app', False))
         sp1 = render.plain(render.render_line(srows[2], 36, 'app', False))
         self.assertIn('SuperCompany', sp0); self.assertIn('等你回话 3', sp0)
-        self.assertIn('claude × agy', sp1); self.assertIn('状态可能过期', sp1)
+        self.assertIn('Claude × Agy', sp1); self.assertIn('状态可能过期', sp1)
         for width in (1, 5, 10, 19, 20, 21, 22, 24, 36, 60):
             for r in srows[1:4]:
                 self.assertEqual(render.dw(render.plain(render.render_line(r, width, None, False))), width)
 
     def test_outside_row_color_is_wait_only_when_someone_waits(self):
-        for n, color in ((0, 'text'), (2, 'wait')):
-            row = next(r for r in self.rows(outside=n) if r['kind'] == 'outside')
-            self.assertTrue(render.render_line(row, 36, 'app', False).startswith(render.fg(color)), n)
+        self.assertEqual([r for r in self.rows(outside=0) if r['kind'] == 'outside'], [])
+        row = next(r for r in self.rows(outside=2) if r['kind'] == 'outside')
+        self.assertTrue(render.render_line(row, 36, 'app', False).startswith(render.fg('wait')))
 
     def test_head_counts_and_stale(self):
         self.assertEqual(self.rows()[1]['right'], '等你回话 1')
@@ -118,7 +118,7 @@ class TestRender(Case):
         top, win = render.window(rows, 0, 6)
         self.assertEqual((top, len(win), win[-1][1]['kind']), (0, 6, 'more'))
         top, win = render.window(rows, 999, 6)
-        self.assertEqual((win[0][1]['kind'], win[-1][1]['kind']), ('more', 'jump'))
+        self.assertEqual((win[0][1]['kind'], win[-1][1]['kind']), ('more', 'person'))
 
     def test_bars(self):
         a = render.plain(render.bar_line('5h', 43.2, 2000, 36, 1000))
@@ -306,11 +306,8 @@ class TestHelperLimits(Case):
         return render.read_helper_limits(now)['agy']
 
     def lines(self, width=36, now=NOW):
-        return [render.plain(x) for x in render.helper_lines(render.read_helper_limits(now), width, now)]
-
-    @staticmethod
-    def right(line, width=36):
-        return line[len(render.clip(line, width // 2)):]
+        from company import org
+        return [render.plain(x) for x in render.claude_lower_lines(org._blank(), render.read_helper_limits(now, with_resets=True), width, now)]
 
     def test_claude_labels_english_and_aligned(self):
         a = render.plain(render.bar_line('5h', 34, 2000, 36, 1000))
@@ -319,7 +316,7 @@ class TestHelperLimits(Case):
         self.assertNotIn('5小时', a + b); self.assertNotIn('本周', a + b)
         self.assertEqual((a.index('█'), a.index('%')), (b.index('█'), b.index('%')))
 
-    def test_helper_lines_two_buckets_exact_widths(self):
+    def test_claude_lower_lines_two_buckets_exact_widths(self):
         self.put(AGY)
         at = AGY['fetched_at']
         self.assertEqual(render.read_helper_limits(NOW), {
@@ -331,17 +328,15 @@ class TestHelperLimits(Case):
             },
         })
         lines60 = self.lines(60)
-        self.assertEqual([render.dw(x) for x in lines60], [60] * 4)
-        self.assertTrue(self.right(lines60[2], 60).startswith(' Gem 5h  0% Wk  4% '))
-        self.assertTrue(self.right(lines60[3], 60).startswith(' 3P  5h 12% Wk 85% '))
+        self.assertEqual([render.dw(x) for x in lines60], [60] * 6)
+        self.assertTrue(lines60[1].startswith(' Agy Gem 5h ') and '0%' in lines60[1])
+        self.assertTrue('Wk' in lines60[2] and '4%' in lines60[2])
+        self.assertTrue(lines60[3].startswith(' Agy 3P  5h ') and '12%' in lines60[3])
+        self.assertTrue('Wk' in lines60[4] and '85%' in lines60[4])
         lines = self.lines(36)
-        self.assertEqual([render.dw(x) for x in lines], [36] * 4)
-        self.assertIn('Grok', lines[1]); self.assertIn('agy ' + stamp(at), lines[1])
+        self.assertEqual([render.dw(x) for x in lines], [36] * 6)
         self.assertEqual(lines[0], ' ' + '─' * 34 + ' ')
-        self.assertIn('暂无数据', render.clip(lines[2], 18))
-        self.assertEqual(self.right(lines[2]), ' Gem 5h  0% W  4% ')
-        self.assertEqual(self.right(lines[3]), ' 3P  5h 12% W 85% ')
-        self.assertIn(render.BOLD, render.helper_lines(render.read_helper_limits(NOW), 36, NOW)[1])
+        self.assertTrue(lines[5].startswith(' Grok    Wk ') and '暂无数据' in lines[5])
 
     def test_single_missing_bucket_says_no_data_on_that_row(self):
         doc = json.loads(json.dumps(AGY))
@@ -349,22 +344,20 @@ class TestHelperLimits(Case):
         self.put(doc)
         self.assertIsNone(self.agy()['3p'])
         lines = self.lines(36)
-        self.assertEqual([render.dw(x) for x in lines], [36] * 4)
-        self.assertEqual(self.right(lines[2]), ' Gem 5h  0% W  4% ')
-        self.assertEqual(self.right(lines[3]), ' 3P  暂无数据     ')
+        self.assertEqual([render.dw(x) for x in lines], [36] * 6)
+        self.assertIn('0%', lines[1]); self.assertIn('4%', lines[2])
+        self.assertIn('暂无数据', lines[3]); self.assertIn('暂无数据', lines[4])
 
-    def test_grok_file_fills_left_half_with_week_and_time(self):
+    def test_grok_file_fills_grok_row_with_week_and_left_time(self):
         self.put(AGY)
         paths.cache_dir().mkdir(parents=True, exist_ok=True)
         paths.grok_usage_file().write_text(json.dumps(
             {'fetched_at': NOW - 60, 'usage': {'weekly': {'percent': 30, 'reset': '2026-12-01T06:48:00Z'}}}), encoding='utf-8')
         self.assertEqual(render.read_helper_limits(NOW)['grok'], {'pools': [('Week', 30)], 'at': NOW - 60})
         lines = self.lines()
-        self.assertEqual([render.dw(x) for x in lines], [36] * 4)
-        self.assertIn('Grok ' + stamp(NOW - 60), lines[1][:18])
-        self.assertNotIn('暂无数据', lines[2])
-        self.assertTrue('Week' in lines[2][:18] and '30%' in lines[2][:18], lines[2])
-        self.assertEqual(lines[3][:18].strip(), '')
+        self.assertEqual([render.dw(x) for x in lines], [36] * 6)
+        self.assertNotIn('暂无数据', lines[5])
+        self.assertTrue(lines[5].startswith(' Grok    Wk ') and '30%' in lines[5], lines[5])
         self.assertEqual(render.read_helper_limits(render._utc('2026-12-01T07:00:00Z'))['grok']['pools'], [('Week', 0)])
 
     def test_missing_key_or_bad_percent_means_no_pool(self):
@@ -383,9 +376,9 @@ class TestHelperLimits(Case):
                     self.put(content)
                 self.assertIsNone(self.agy())
                 lines = self.lines()
-                self.assertEqual([render.dw(x) for x in lines], [36] * 4)
-                self.assertIn('暂无数据', self.right(lines[2]))
-                self.assertIn('agy', lines[1])
+                self.assertEqual([render.dw(x) for x in lines], [36] * 6)
+                self.assertTrue(all('暂无数据' in ln for ln in lines[1:]))
+                self.assertIn('Agy Gem', lines[1])
 
     def test_past_reset_shows_zero(self):
         doc = json.loads(json.dumps(AGY)); doc['usage']['gemini']['five_hour']['percent'] = 80
@@ -395,51 +388,21 @@ class TestHelperLimits(Case):
         self.assertEqual(render.read_helper_limits(after)['agy']['gemini']['pools'], [('5h', 0), ('Week', 4)])
         self.assertEqual(render.read_helper_limits(render._utc('2026-12-19T00:00:00Z'))['agy']['3p']['pools'], [('5h', 0), ('Week', 0)])
 
-    def test_title_says_when_cache_was_updated_not_old(self):
-        for age in (60, 7 * 3600, 3 * 86400):
-            with self.subTest(age=age):
-                at = NOW - age
-                self.put(dict(AGY, fetched_at=at))
-                title = self.lines()[1]
-                self.assertIn('agy ' + stamp(at), title)
-                self.assertNotIn('旧', title)
-                self.assertEqual(render.dw(title), 36)
-
-    def test_title_without_fetched_at_is_plain(self):
+    def test_missing_or_absurd_fetched_at_does_not_raise(self):
         doc = dict(AGY); del doc['fetched_at']
         self.put(doc)
         self.assertIsNone(self.agy()['at'])
-        self.assertEqual(self.lines()[1][18:].strip(), 'agy')
-
-    def test_absurd_fetched_at_does_not_raise(self):
-        for bad in (1e30, -1e30, float('inf')):
+        self.assertEqual([render.dw(x) for x in self.lines()], [36] * 6)
+        for bad in (1e30, -1e30, float('inf'), 10 ** 400):
             with self.subTest(bad=bad):
                 self.put(json.dumps(dict(AGY, fetched_at=bad)))
-                self.assertEqual(self.lines()[1][18:].strip(), 'agy')
-
-    def test_huge_integer_in_the_file_does_not_raise(self):
-        self.put(json.dumps(dict(AGY, fetched_at=10 ** 400)))
-        self.assertEqual(self.lines()[1][18:].strip(), 'agy')
-
-    def test_narrow_title_drops_the_time_whole(self):
-        self.put(AGY)
-        full = 'agy ' + stamp(AGY['fetched_at'])
-        for width in (20, 24, 28, 32, 34, 36, 60):
-            with self.subTest(width=width):
-                title = self.lines(width)[1]
-                self.assertEqual(render.dw(title), width)
-                self.assertIn(title[width // 2:].strip(), ('agy', full))
-        self.assertEqual(self.lines(32)[1][16:].strip(), 'agy')      # 右半 15 列，放不下 1 + 15
-        self.assertEqual(self.lines(34)[1][17:].strip(), full)       # 右半 16 列，正好
-        self.assertEqual(self.lines(36)[1][18:].strip(), full)       # 右半 17 列，充裕
+                self.assertEqual([render.dw(x) for x in self.lines()], [36] * 6)
 
     def test_last_column_is_blank(self):
         self.put(AGY)
         for width in (20, 28, 36, 60):
             for x in self.lines(width):
                 self.assertTrue(x.endswith(' '), (width, x))
-        self.assertTrue(self.lines(36)[2].rstrip().endswith('4%'))
-        self.assertTrue(self.lines(36)[3].rstrip().endswith('85%'))
 
     def test_deeply_nested_cache_does_not_raise(self):
         self.put('[' * 100000)
@@ -450,8 +413,8 @@ class TestHelperLimits(Case):
         for width in (20, 24, 28, 36, 60):
             with self.subTest(width=width):
                 lines = self.lines(width)
-                self.assertIn('4%', lines[2][width // 2:]); self.assertIn('85%', lines[3][width // 2:])
-                self.assertEqual([render.dw(x) for x in lines], [width] * 4)
+                self.assertIn('4%', lines[2]); self.assertIn('85%', lines[4])
+                self.assertEqual([render.dw(x) for x in lines], [width] * 6)
                 self.assertTrue(all(x.endswith(' ') for x in lines))
 
     def test_width_always_exact(self):
@@ -459,7 +422,7 @@ class TestHelperLimits(Case):
             if doc: self.put(doc)
             for width in (20, 28, 36, 60, 7):
                 with self.subTest(width=width, doc=bool(doc)):
-                    self.assertEqual([render.dw(x) for x in self.lines(width)], [width] * 4)
+                    self.assertEqual([render.dw(x) for x in self.lines(width)], [width] * 6)
 
 
 class TestAgyEngineQuotaSwap(Case):
@@ -484,67 +447,65 @@ class TestAgyEngineQuotaSwap(Case):
         })
         agy_lim = render.read_helper_limits(now, with_resets=True)['agy']
 
-        # 默认模型属于 gemini 桶：标题 agy · Gemini，二三行是 25%/1h20m 与 62%/3d0h
+        # 默认模型属于 gemini 桶：标题 Agy · Gemini，二三行是 25%/1h20m 与 62%/3d0h
         lines = render.agy_lines(agy_lim, 36, now)
         plain_lines = [render.plain(x) for x in lines]
         self.assertEqual(len(lines), 3)
         self.assertEqual([render.dw(x) for x in plain_lines], [36] * 3)
-        self.assertEqual(plain_lines[0].strip(), 'agy · Gemini')
+        self.assertEqual(plain_lines[0].strip(), 'Agy · Gemini')
         self.assertIn('25%', plain_lines[1]); self.assertIn('1h20m', plain_lines[1])
         self.assertIn('62%', plain_lines[2]); self.assertIn('3d0h', plain_lines[2])
 
-        # notice 覆盖第一行（hot 色）；extra=True 第四行复用 _agy_row 显示 3P 桶
-        lines_extra = render.agy_lines(agy_lim, 36, now, notice='Claude 已恢复 · 按 T 换回 Claude', extra=True)
+        # notice 覆盖第一行（hot 色）；extra=True 第四五行画 3P 两行进度条
+        lines_extra = render.agy_lines(agy_lim, 36, now, notice='接替完成', extra=True)
         p_extra = [render.plain(x) for x in lines_extra]
-        self.assertEqual(len(lines_extra), 4)
-        self.assertEqual([render.dw(x) for x in p_extra], [36] * 4)
+        self.assertEqual(len(lines_extra), 5)
+        self.assertEqual([render.dw(x) for x in p_extra], [36] * 5)
         self.assertIn(render.FG['hot'], lines_extra[0])
-        self.assertIn('Claude 已恢复', p_extra[0])
-        self.assertIn('3P', p_extra[3]); self.assertIn('12%', p_extra[3]); self.assertIn('85%', p_extra[3])
+        self.assertIn('接替完成', p_extra[0])
+        self.assertIn('3P', p_extra[3]); self.assertIn('12%', p_extra[3]); self.assertIn('85%', p_extra[4])
 
-        # 切换到 3p 默认模型：标题 agy · 3P，二三行画 3p 桶，extra 第四行画 Gem 桶
+        # 切换到 3p 默认模型：标题 Agy · 3P，二三行画 3p 桶，extra 第四五行画 Gemini 桶
         paths.agy_settings_file().write_text(json.dumps({'model': 'Claude Opus 5.5 (High)'}), encoding='utf-8')
         lines_3p = [render.plain(x) for x in render.agy_lines(agy_lim, 36, now, extra=True)]
-        self.assertEqual(lines_3p[0].strip(), 'agy · 3P')
+        self.assertEqual(lines_3p[0].strip(), 'Agy · 3P')
         self.assertIn('12%', lines_3p[1]); self.assertIn('85%', lines_3p[2])
-        self.assertIn('Gem', lines_3p[3]); self.assertIn('25%', lines_3p[3])
+        self.assertIn('Gemini', lines_3p[3]); self.assertIn('25%', lines_3p[3]); self.assertIn('62%', lines_3p[4])
 
-        # 默认模型取不到时标题只写 agy，没有 agy 数据也不抛异常且显示暂无数据
+        # 默认模型取不到时标题只写 Agy，没有 agy 数据也不抛异常且显示暂无数据
         paths.agy_settings_file().unlink()
         lines_none = [render.plain(x) for x in render.agy_lines(None, 36, now, extra=True)]
-        self.assertEqual(lines_none[0].strip(), 'agy')
+        self.assertEqual(lines_none[0].strip(), 'Agy')
         self.assertIn('暂无数据', lines_none[1])
         self.assertIn('暂无数据', lines_none[2])
-        self.assertEqual([render.dw(x) for x in lines_none], [36] * 4)
+        self.assertEqual([render.dw(x) for x in lines_none], [36] * 5)
 
     def test_account_lines_one_row_per_account_aligned_and_narrowing(self):
         now = 1797400000.0
-        day = time.strftime('%m-%d', time.localtime(now + 5 * 86400))
-        day3 = time.strftime('%m-%d', time.localtime(now + 3 * 86400))
         accts = [('Acmeexampleorg', (8, now + 9840), (92, now + 5 * 86400)),
-                 ('个人 Max', (58, now - 100), (100, now + 3 * 86400)),
+                 ('个人', (58, now - 100), (100, now + 3 * 86400)),
                  ('Grok', None, (16, now + 3 * 86400))]
         p = lambda w: [render.plain(x) for x in render.account_lines(accts, w, now)]
 
-        rows = p(30)                                  # 老板的任务栏 30 列：名字 + 5h 百分比 + 周百分比 + 几号重置
-        self.assertEqual([render.dw(x) for x in rows], [30] * 3)
-        self.assertTrue(rows[0].startswith(' Acmeexam'), rows[0])
-        self.assertIn('8%', rows[0]); self.assertIn('92%', rows[0]); self.assertIn(day, rows[0])
-        self.assertTrue(rows[1].startswith(' 个人 Max'), rows[1])
-        self.assertIn('  0%', rows[1]); self.assertIn('100%', rows[1]); self.assertIn(day3, rows[1])   # 5h 已过重置时刻归 0%
-        self.assertTrue(rows[2].startswith(' Grok'), rows[2]); self.assertIn('16%', rows[2]); self.assertNotIn('5h', rows[2])
-        self.assertEqual(len({render.dw(r[:r.index('Wk')]) for r in rows}), 1)   # 三行的周额度对成一列（按显示列算）
-        self.assertTrue(all(r.endswith(' ') for r in rows))               # 最后一列留空
+        rows = p(36)                                  # 每个池子一条进度条，名字只在第一行，一律写剩余时长
+        self.assertEqual([render.dw(x) for x in rows], [36] * 5)
+        self.assertTrue(rows[0].startswith(' Acmeexampleorg 5h '), rows[0])
+        self.assertIn('8%', rows[0]); self.assertIn('2h44m', rows[0])
+        self.assertTrue(rows[1].startswith('                Wk '), rows[1])
+        self.assertIn('92%', rows[1]); self.assertIn('5d0h', rows[1])
+        self.assertTrue(rows[2].startswith(' 个人'), rows[2])
+        self.assertIn('  0%', rows[2]); self.assertIn('已重置', rows[2])
+        self.assertIn('100%', rows[3]); self.assertIn('3d0h', rows[3])
+        self.assertTrue(rows[4].startswith(' Grok'), rows[4]); self.assertIn('16%', rows[4]); self.assertNotIn('5h', rows[4])
+        self.assertEqual(len({render.dw(r[:r.index('%')]) for r in rows}), 1)   # 五行的百分比对成一列
+        self.assertTrue(all(r.endswith(' ') for r in rows))                     # 最后一列留空
 
-        wide = p(40)                                  # 宽了把 5h 的重置也写上
-        self.assertIn('2h44m', wide[0]); self.assertIn('已重置', wide[1]); self.assertIn(day, wide[0])
-
-        narrow = p(24)                                # 窄了先省重置，百分比和名字留着
-        self.assertNotIn(day, narrow[0]); self.assertIn('92%', narrow[0]); self.assertTrue(narrow[1].startswith(' 个人'))
+        narrow = p(24)                                # 窄了先省重置时长，进度条、百分比和名字留着
+        self.assertNotIn('5d0h', narrow[1]); self.assertIn('92%', narrow[1]); self.assertTrue(narrow[2].startswith(' 个人'))
 
         for w in range(0, 50):
             with self.subTest(width=w):
-                self.assertEqual([render.dw(x) for x in p(w)], [w] * 3)
+                self.assertEqual([render.dw(x) for x in p(w)], [w] * 5)
         empty = [render.plain(x) for x in render.account_lines([('Claude', (None, None), None)], 30, now)]
         self.assertIn('暂无数据', empty[0]); self.assertEqual(render.dw(empty[0]), 30)
 
@@ -555,21 +516,20 @@ class TestAgyEngineQuotaSwap(Case):
             'a': {'name': 'x@y.org', 'type': 'claude_max', 'tier': 'default_claude_max_20x', 'five': [58, now - 100], 'week': [100, now + 3 * 86400], 'seen_at': now - 50}}}
         lim = {'five': (8, now + 600), 'week': (92, now + 5 * 86400), 'age': 1, 'mtime': now}
         grok = {'pools': [('Week', 16)], 'resets': {'Week': now + 3 * 86400}, 'at': now}
-        rows = [render.plain(x) for x in render.agy_lower_lines(lim, st, grok, 30, now)]
-        self.assertEqual(len(rows), 4)
+        rows = [render.plain(x) for x in render.agy_lower_lines(lim, st, grok, 36, now)]
+        self.assertEqual(len(rows), 6)
         self.assertIn('─', rows[0])
-        # 老板 12-17：写成「团队 Max×5」「个人 Max×20」；30 列放不下就省掉 Max，倍数留着
-        self.assertTrue(rows[1].startswith(' 团队×5 '), rows[1]); self.assertIn('92%', rows[1])
-        self.assertTrue(rows[2].startswith(' 个人×20 '), rows[2]); self.assertIn('100%', rows[2])
+        self.assertTrue(rows[1].startswith(' Claude×5 '), rows[1]); self.assertIn('8%', rows[1]); self.assertIn('92%', rows[2])
+        self.assertTrue(rows[3].startswith(' Claude×20 '), rows[3]); self.assertIn('100%', rows[4])
         wide = [render.plain(x) for x in render.agy_lower_lines(lim, st, grok, 44, now)]
-        self.assertTrue(wide[1].startswith(' 团队 Max×5 '), wide[1]); self.assertTrue(wide[2].startswith(' 个人 Max×20 '), wide[2])
-        self.assertTrue(rows[3].startswith(' Grok'), rows[3])
+        self.assertTrue(wide[1].startswith(' Claude×5 '), wide[1]); self.assertTrue(wide[3].startswith(' Claude×20 '), wide[3])
+        self.assertTrue(rows[5].startswith(' Grok'), rows[5])
         bad = dict(st, orgs=dict(st['orgs'], a=dict(st['orgs']['a'], five=[77], week='x')))   # 另一个号的数据坏了也不能拖垮任务栏
-        self.assertIn('暂无数据', render.plain(render.agy_lower_lines(lim, bad, grok, 30, now)[2]))
+        self.assertIn('暂无数据', render.plain(render.agy_lower_lines(lim, bad, grok, 36, now)[3]))
         for w in range(0, 4):
-            self.assertEqual([render.dw(render.plain(x)) for x in render.agy_lower_lines(lim, st, grok, w, now)], [w] * 4)
+            self.assertEqual([render.dw(render.plain(x)) for x in render.agy_lower_lines(lim, st, grok, w, now)], [w] * 6)
         one = dict(st, orgs={'b': st['orgs']['b']})
-        self.assertEqual(len(render.agy_lower_lines(lim, one, None, 30, now)), 3)
+        self.assertEqual(len(render.agy_lower_lines(lim, one, None, 36, now)), 4)
         blank = {'uuid': None, 'name': '', 'type': '', 'switched_at': None, 'orgs': {}}
-        none_rows = [render.plain(x) for x in render.agy_lower_lines(lim, blank, None, 30, now)]
-        self.assertTrue(none_rows[1].startswith(' Claude'), none_rows[1]); self.assertIn('暂无数据', none_rows[2])
+        none_rows = [render.plain(x) for x in render.agy_lower_lines(lim, blank, None, 36, now)]
+        self.assertTrue(none_rows[1].startswith(' Claude'), none_rows[1]); self.assertIn('暂无数据', none_rows[3])

@@ -45,6 +45,10 @@ def fail_file() -> Path:
     return paths.cache_dir() / 'disk-fail-at'
 
 
+def try_file() -> Path:
+    return paths.cache_dir() / 'disk-try-at'
+
+
 def _fmt_gb(num_bytes: int) -> str:
     tenths = max(0, int(num_bytes)) * 10 // GB
     return '%d.%d' % (tenths // 10, tenths % 10)
@@ -76,7 +80,7 @@ def _parse_nonneg_int(raw: str) -> Optional[int]:
         val = int(s)
     except ValueError:
         return None
-    return val if val >= 0 else None
+    return val
 
 
 def measure() -> Optional[tuple]:
@@ -99,6 +103,14 @@ def measure() -> Optional[tuple]:
     return avail, free
 
 
+def _clear_fail_stamps() -> None:
+    for fp in (fail_file(), try_file()):
+        try:
+            fp.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def _atomic_write_disk(avail: int, free: int, at: float) -> None:
     p = disk_file()
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -109,6 +121,12 @@ def _atomic_write_disk(avail: int, free: int, at: float) -> None:
             json.dump(doc, f, ensure_ascii=False)
             f.write('\n')
         os.replace(tmp, str(p))
+        _clear_fail_stamps()
+        try:
+            st = p.stat()
+            paths._json_cache[str(p)] = ((st.st_mtime_ns, st.st_size), doc)
+        except OSError:
+            pass
     except BaseException:
         if os.path.exists(tmp):
             os.unlink(tmp)
@@ -118,29 +136,15 @@ def _atomic_write_disk(avail: int, free: int, at: float) -> None:
 def read_cached(now: Optional[float] = None) -> Optional[dict]:
     """只读 disk.json，不起子进程、不拿阻塞锁（供任务栏刷新直接调用）。"""
     now_ts = time.time() if now is None else float(now)
+    doc = paths.cached_json(disk_file())
     try:
-        doc = json.loads(disk_file().read_text(encoding='utf-8'))
-        if not isinstance(doc, dict):
+        avail, free, at = doc['avail'], doc['free'], float(doc['at'])
+        if isinstance(avail, bool) or isinstance(free, bool) or int(avail) < 0 or int(free) < 0 or not math.isfinite(at):
             return None
-        avail = doc['avail']
-        free = doc['free']
-        at = float(doc['at'])
-        if isinstance(avail, bool) or isinstance(free, bool):
-            return None
-        avail_i, free_i = int(avail), int(free)
-        if avail_i < 0 or free_i < 0 or not math.isfinite(at):
-            return None
-    except (OSError, ValueError, KeyError, TypeError, OverflowError):
+    except (KeyError, TypeError, ValueError, OverflowError):
         return None
-    age = max(0.0, now_ts - at)
-    return {
-        'avail': avail_i,
-        'free': free_i,
-        'at': at,
-        'age': age,
-        'stale': (now_ts - at) > STALE_SECONDS or (at - now_ts) > 5.0,
-        'fresh': True,
-    }
+    return {'avail': int(avail), 'free': int(free), 'at': at, 'age': max(0.0, now_ts - at),
+            'stale': (now_ts - at) > STALE_SECONDS or (at - now_ts) > 5.0, 'fresh': True}
 
 
 def _fallback_reading(at_now: float) -> Optional[dict]:
@@ -149,9 +153,7 @@ def _fallback_reading(at_now: float) -> Optional[dict]:
         try:
             fp = fail_file()
             if not fp.exists():
-                fp.parent.mkdir(parents=True, exist_ok=True)
-                fp.touch(exist_ok=True)
-                os.utime(str(fp), (at_now, at_now))
+                paths.touch_stamp(fp, at_now)
         except OSError:
             pass
         return None
@@ -166,6 +168,8 @@ def reading(max_age: float = REFRESH_INTERVAL, now: Optional[float] = None) -> O
         cached = read_cached(now=t0)
         if cached is not None and 0 <= t0 - cached['at'] <= max_age_f:
             return cached
+        if paths.stamp_fresh(try_file(), t0, REFRESH_INTERVAL):
+            return _fallback_reading(t0)
     try:
         with _disk_lock():
             now_in = time.time() if now is None else float(now)
@@ -175,6 +179,8 @@ def reading(max_age: float = REFRESH_INTERVAL, now: Optional[float] = None) -> O
                     return cached
                 if now is None and t0 <= cached['at'] <= now_in + 5.0:
                     return cached
+            if max_age_f > 0 and paths.stamp_fresh(try_file(), now_in, REFRESH_INTERVAL):
+                return _fallback_reading(now_in)
             try:
                 got = measure()
             except Exception:
@@ -182,10 +188,7 @@ def reading(max_age: float = REFRESH_INTERVAL, now: Optional[float] = None) -> O
             at_now = time.time() if now is None else float(now)
             if got is not None:
                 avail, free = got
-                try:
-                    fail_file().unlink(missing_ok=True)
-                except OSError:
-                    pass
+                _clear_fail_stamps()
                 try:
                     _atomic_write_disk(avail, free, at_now)
                 except OSError:
@@ -198,6 +201,10 @@ def reading(max_age: float = REFRESH_INTERVAL, now: Optional[float] = None) -> O
                     'stale': False,
                     'fresh': True,
                 }
+            try:
+                paths.touch_stamp(try_file(), at_now)
+            except OSError:
+                pass
             return _fallback_reading(at_now)
     except OSError:
         return _fallback_reading(time.time() if now is None else float(now))
@@ -216,16 +223,12 @@ def maybe_refresh(now: Optional[float] = None) -> bool:
         with open(str(lock), 'a') as f:
             fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
             now_in = time.time() if now is None else float(now)
-            try:
-                if -5.0 <= now_in - stamp.stat().st_mtime < REFRESH_INTERVAL:
-                    return False
-            except OSError:
-                pass
+            if paths.stamp_fresh(stamp, now_in, REFRESH_INTERVAL, -5.0):
+                return False
             again = read_cached(now=now_in)
             if again is not None and -5.0 <= now_in - again['at'] <= REFRESH_INTERVAL:
                 return False
-            stamp.touch(exist_ok=True)
-            os.utime(str(stamp), (now_in, now_in))
+            paths.touch_stamp(stamp, now_in)
             cmd = os.environ.get('COMPANY_DISK_REFRESH')
             argv = shlex.split(cmd) if cmd else [sys.executable, str(paths.repo() / 'bin' / 'superclaude'), '硬盘', '--quiet']
             return bool(argv and ext.start_detached(argv))
@@ -267,10 +270,7 @@ def format_line(info: dict) -> str:
 
 
 def main(quiet: bool = False) -> int:
-    try:
-        res = reading(max_age=0)
-    except OSError:
-        res = _fallback_reading(time.time())
+    res = reading(max_age=0)
     if res is None:
         if not quiet:
             print('硬盘读数测量失败（暂无可用读数）')

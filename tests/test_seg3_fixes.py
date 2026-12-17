@@ -74,7 +74,7 @@ class TestSeg3GroupATuiAndSelfcheck(Case):
         acts_ok = [a for ev in tui.parse_input(b'T') for a in tui.on_event(st, ev, now=now + 11)]
         self.assertEqual(acts_ok, [('takeover', 'agy')])
 
-        # 6. Agy 模式下 Claude 恢复：刚恢复时提示换回，超过窗口期后不再常驻防误触
+        # 6. Agy 模式下 Claude 恢复：不再出「Claude 已恢复 · 按 T 换回 Claude」提示
         roster.update(lambda d: d.update(engine='Agy'))
         tui.refresh(st)
         t_rec = now + 10000
@@ -83,8 +83,7 @@ class TestSeg3GroupATuiAndSelfcheck(Case):
             'seven_day': {'used_percentage': 40, 'resets_at': t_rec + 86400},
         }}), encoding='utf-8')
         org.observe(t_rec, {'five': (5, t_rec + 18000), 'week': (40, t_rec + 86400), 'age': 1, 'mtime': t_rec})
-        self.assertIn('按 T 换回 Claude', tui.bottom_notice(st, now=t_rec))
-        self.assertEqual(tui.bottom_notice(st, now=t_rec + tui.SWITCHBACK_HINT_WINDOW + 10), '')
+        self.assertEqual(tui.bottom_notice(st, now=t_rec), '')
 
     def test_02_async_detached_takeover_result_notice_and_act_exception_shield(self):
         from company import takeover
@@ -143,7 +142,7 @@ class TestSeg3GroupATuiAndSelfcheck(Case):
         with mock.patch.object(takeover, 'start_async', return_value='started'):
             tui.perform_action(st, ('takeover', 'agy'))
         t2 = time.time()
-        self.assertIn('正在接替到 agy', tui.bottom_notice(st, now=t2 + 60))
+        self.assertIn('正在接替到 Agy', tui.bottom_notice(st, now=t2 + 60))
         self.assertEqual(tui.on_event(st, ('key', 'takeover'), now=t2 + 60), [])
         self.assertNotIn('再按一次 T 确认', tui.bottom_notice(st, now=t2 + 61))
         late = tui.bottom_notice(st, now=t2 + takeover.RUNNING_MAX_AGE + 1)
@@ -166,7 +165,7 @@ class TestSeg3GroupATuiAndSelfcheck(Case):
         marker = json.loads(takeover.running_file().read_text(encoding='utf-8'))
         self.addCleanup(os.kill, int(marker['pid']), signal.SIGKILL)
         self.assertEqual(spawn.call_count, 1)
-        self.assertIn('正在接替到 agy', st.notice)
+        self.assertIn('正在接替到 Agy', st.notice)
         self.assertIn('上一次接替还在跑', st2.notice)
 
     def test_h21_takeover_start_is_locked_marked_before_spawn_and_old_alive_needs_reconfirm(self):
@@ -295,7 +294,7 @@ class TestSeg3GroupATuiAndSelfcheck(Case):
         st = tui.State(me='zongkong', size=(36, 40))
         tui.refresh(st)
         self.assertEqual(st.check, '')
-        self.assertIn('按 T 换回 Claude', tui.bottom_notice(st, now=now))
+        self.assertEqual(tui.bottom_notice(st, now=now), '')
 
 
 class TestSeg3GroupBMailAndDecide(Case):
@@ -1993,7 +1992,7 @@ class TestWave3(Case):
                 mock.patch.object(ext, 'start_detached', return_value=4242):
             mail.deliver_tick(now=105.0)
         snap = {'by_sid': {}, 'all': []}
-        self.assertIn('没切到agy：窗口开在别处停不掉', status.of(ios, snap, None)[1])
+        self.assertIn('没切到Agy：窗口开在别处停不掉', status.of(ios, snap, None)[1])
         with mock.patch.object(agyrun, 'align_person', return_value=('noop', '已在 Agy 上')), \
                 mock.patch.object(ext, 'start_detached', return_value=4242):
             mail.deliver_tick(now=115.0)
@@ -2140,7 +2139,7 @@ class TestWave3(Case):
         doc, snap = roster.load(), {'by_sid': {}, 'all': []}
         rows = {r['pid']: r for r in render.build_rows(roster.people(doc), snap, {}) if r['kind'] == 'person'}
         # 任务栏宽 36、员工行状态列只剩 25 列：三句的关键字都要看得全
-        for pid, key in (('app-3d', '查不准活跃会话·暂不投递'), ('app-ios', '没切回Claude·重连app-ios'), ('app', '没切到agy：查不到')):
+        for pid, key in (('app-3d', '查不准活跃会话·暂不投递'), ('app-ios', '没切回Claude·重连app-ios'), ('app', '没切到Agy：查不到')):
             line = render.plain(render.render_line(rows[pid], 36, '', False))
             self.assertEqual(render.dw(line), 36, line)
             self.assertIn(key, line)
@@ -2441,7 +2440,7 @@ class TestWave3(Case):
         self.fake('agy_stream', '')
         with mock.patch('builtins.print'), mock.patch.object(ext, 'start_detached', return_value=4242):
             self.assertEqual(agyrun.open_interactive('app'), agyrun.OPEN_REFUSED)
-        self.assertEqual(agyrun.take_open_note('app'), '未能初始化 agy 会话 ID。')
+        self.assertEqual(agyrun.take_open_note('app'), '未能初始化 Agy 会话 ID。')
         # 4. 正常打开把上回没取走的话清掉
         sid1 = '5b140000-1111-4222-8333-000000000691'
         roster.update(lambda d: roster.set_agy_sid(d, 'app', sid1))

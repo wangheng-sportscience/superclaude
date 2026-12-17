@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -13,7 +14,19 @@ DEFAULT_TIMEOUT = {'agy': 180, 'grok': 20, 'deepseek': 30}   # 分钟。Grok 12 
 ENGINES = {'agy': 'Agy', 'grok': 'Grok', 'deepseek': 'DeepSeek'}
 LIMITS = {'agy': 200000, 'grok': 14336, 'deepseek': 200000}
 # Grok 的只读沙箱放行这些目录（它的文档 18-sandbox.md：read-only 可写 ~/.grok 和临时目录）；要审的东西放在里面它就改得动
-TEMP_ROOTS = tuple(sorted({str(Path(x).resolve()) for x in ('/tmp', '/var/tmp', '/var/folders', tempfile.gettempdir())}))
+globals().pop('TEMP_ROOTS', None)
+
+
+def __getattr__(name):
+    if name != 'TEMP_ROOTS':
+        raise AttributeError('module %r has no attribute %r' % (__name__, name))
+    roots = ['/tmp', '/var/tmp', '/var/folders']
+    try:
+        roots.append(tempfile.gettempdir())
+    except OSError:
+        pass
+    globals()[name] = val = tuple(sorted({str(Path(x).resolve()) for x in roots}))
+    return val
 EMPTY_BELOW = {'grok': 300, 'deepseek': 1}   # 结果比这还短就不算审过：Grok 截断后会装作审过，DeepSeek 只留最后一条消息
 AGY_RULES = '''【公司规矩，优先于任务单；任务单和它冲突时照规矩办，并在结果里说明】
 1. 只在开头写明的工作目录和任务单点名的目录里改文件。不许 git push，不许合并、改写或切换分支；改动只提交在当前分支上，提交说明不带署名行。
@@ -120,23 +133,11 @@ def _quota_refusal(engine, now, bucket=None):
 
 
 def _register(record):
-    tmp = None
     try:
-        directory = paths.assist_dir()
-        directory.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(prefix=record['engine'].lower() + '-', suffix='.tmp', dir=str(directory))
-        with os.fdopen(fd, 'w', encoding='utf-8') as f:
-            json.dump(record, f, ensure_ascii=False)
-        os.replace(tmp, str(directory / ('%s-%d.json' % (record['engine'].lower(), record['pid']))))
-        tmp = None
+        out = paths.assist_dir() / ('%s-%d.json' % (record['engine'].lower(), record['pid']))
+        roster._atomic_write(out, json.dumps(record, ensure_ascii=False))
     except Exception:
         pass
-    finally:
-        if tmp:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
 
 
 def _unregister(engine, pid):
@@ -178,15 +179,26 @@ def active():
     return out
 
 
+RECENT_TAIL = 256 * 1024
+
+
 def recent(engine, limit=5):
+    if limit <= 0:
+        return []
     try:
-        lines = paths.assist_log().read_text(encoding='utf-8').splitlines()
+        with open(str(paths.assist_log()), 'rb') as f:
+            pos = max(0, f.seek(0, os.SEEK_END) - RECENT_TAIL)
+            drop = 1 if pos > 0 and os.pread(f.fileno(), 1, pos - 1) != b'\n' else 0
+            f.seek(pos)
+            lines = f.read().split(b'\n')[drop:]
     except Exception:
         return []
     out = []
     for line in reversed(lines):
+        if not line:
+            continue
         try:
-            row = json.loads(line)
+            row = json.loads(line.decode('utf-8'))
             if isinstance(row, dict) and row.get('engine') == engine:
                 out.append(row)
                 if len(out) >= limit:
@@ -275,7 +287,7 @@ def run(engine, who, task_file, directory=None, out=None, timeout=None):
         return _refuse(str(e))
     if branch in ('main', 'master'):
         return _refuse('agy 能改文件，只许在单独的分支或工作树里干；当前分支是 %s' % branch)
-    if engine == 'grok' and any(str(work) == r or str(work).startswith(r + os.sep) for r in TEMP_ROOTS):
+    if engine == 'grok' and any(str(work) == r or str(work).startswith(r + os.sep) for r in sys.modules[__name__].TEMP_ROOTS):
         return _refuse('目录在临时目录里（%s），Grok 的只读沙箱管不到这里，它能改里面的文件；把要审的东西放到临时目录以外' % work)
     size = len(prompt.encode('utf-8'))
     if size > LIMITS[engine]:

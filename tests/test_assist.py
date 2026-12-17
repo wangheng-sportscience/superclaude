@@ -839,3 +839,31 @@ class TestAssist(Case):
     def test_case_setup_can_never_run_real_agy(self):
         self.assertEqual(os.environ['COMPANY_AGY'], str(self.tmp / 'agy'))
         self.assertNotIn('COMPANY_KIMI', os.environ)
+
+    def test_4_1_import_assist_does_not_call_gettempdir(self):
+        import importlib
+        with mock.patch.object(assist.tempfile, 'gettempdir', side_effect=FileNotFoundError('没有可写临时目录')) as gt:
+            importlib.reload(assist)
+            gt.assert_not_called()
+            self.assertIn(str(Path('/tmp').resolve()), assist.TEMP_ROOTS)
+        importlib.reload(assist)
+
+    def test_a2_13_temp_roots_minimal_lazy_getattr_and_patchable(self):
+        self.assertFalse(hasattr(assist, '_get_temp_roots'))
+        self.assertFalse(hasattr(assist, '_temp_roots'))
+        custom_tmp = self.tmp / 'custom-temp-root'
+        custom_tmp.mkdir(parents=True, exist_ok=True)
+        with mock.patch.dict(assist.__dict__, {}, clear=False):
+            assist.__dict__.pop('TEMP_ROOTS', None)
+            with mock.patch.object(assist.tempfile, 'gettempdir', side_effect=OSError('无临时目录')):
+                self.assertNotIn(str(custom_tmp.resolve()), assist.TEMP_ROOTS)
+            assist.__dict__.pop('TEMP_ROOTS', None)
+            with mock.patch.object(assist.tempfile, 'gettempdir', return_value=str(custom_tmp)):
+                self.assertIn(str(custom_tmp.resolve()), assist.TEMP_ROOTS)
+            # mock.patch.object(assist, 'TEMP_ROOTS', ...) 拦截 Grok 工作目录照样生效
+            sub = custom_tmp / 'proj'
+            sub.mkdir(parents=True, exist_ok=True)
+            with mock.patch.object(assist, 'TEMP_ROOTS', (str(custom_tmp.resolve()),)):
+                self.assert_refused('grok', directory=sub, words=('临时目录',))
+
+

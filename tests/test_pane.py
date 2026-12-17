@@ -368,7 +368,7 @@ class TestPane(Case):
             with self.subTest(res=res):
                 with mock.patch.object(pane.agyrun, 'align_person', return_value=(res, detail)) as al:
                     title, lines, argv, up, _ = pane._screen('app-ios', fresh=True)
-                al.assert_called_once_with('app-ios')
+                al.assert_called_once_with('app-ios', wait_grace=True)
                 text = '\n'.join(lines)
                 self.assertIn(detail, text)
                 self.assertNotIn('按回车，自动完成引擎对齐', text)
@@ -835,9 +835,9 @@ class TestAgyOpenWait(Case):
             self.assertFalse(up)
             self.assertEqual(argv, ext.argv_agy_open('app', wait=True))
             self.assertEqual(lines[:3], [
-                '这是一个 agy 会话，正在后台跑一轮（在忙）。',
+                '这是一个 Agy 会话，正在后台跑一轮（在忙）。',
                 '',
-                '按回车：先看这一轮的实时日志，这一轮一结束自动打开 agy 界面（退出 agy 后自动回到这里）。',
+                '按回车：先看这一轮的实时日志，这一轮一结束自动打开 Agy 界面（退出 Agy 后自动回到这里）。',
             ])
             # turns.log 存在时保留最近进展，命令同样带 --wait
             tlog = paths.agy_state_dir('app') / 'turns.log'
@@ -907,7 +907,7 @@ class TestAgyOpenWait(Case):
         self.assertFalse(agyrun.is_busy('app'))
         self.assertEqual(agyrun.read_state('app').get('holder'), '')
         printed = out.getvalue()
-        self.assertIn('「App 开发部 · leader」正在后台跑这一轮，下面是实时日志；这一轮一结束就自动打开 agy 界面（退出 agy 后自动回到这里）。', printed)
+        self.assertIn('「App 开发部 · leader」正在后台跑这一轮，下面是实时日志；这一轮一结束就自动打开 Agy 界面（退出 Agy 后自动回到这里）。', printed)
         self.assertNotIn('旧日志第 10 行\n', printed)
         self.assertIn('旧日志第 11 行\n', printed)
         self.assertIn('旧日志第 50 行\n', printed)

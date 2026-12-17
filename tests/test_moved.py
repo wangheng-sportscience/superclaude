@@ -130,3 +130,27 @@ class TestMoved(Case):
         roster.update(lambda d: roster.by_id(d, 'grok').update(sid=OLD))   # 手改给外包 Agent 写了会话 ID
         transcript(OLD, hop(OLD, C))
         self.assertEqual(moved.adopt(roster.load(), self.snap(BG_C)), [])
+
+    def test_1_3_finds_gzipped_and_two_level_transcripts(self):
+        import gzip
+        tdir = paths.projects_dir() / '-Users-x'
+        sub = tdir / 'archive'
+        sub.mkdir(parents=True, exist_ok=True)
+        with gzip.open(str(tdir / (OLD + '.jsonl.gz')), 'wt', encoding='utf-8') as gf1:
+            gf1.write(json.dumps({'type': 'user', 'sessionId': OLD, 'message': {'content': 'hi'}}) + '\n')
+            gf1.write(json.dumps(hop(OLD, B)) + '\n')
+        with gzip.open(str(sub / (B + '.jsonl.gz')), 'wt', encoding='utf-8') as gf2:
+            gf2.write(json.dumps(hop(B, C)) + '\n')
+
+        snap = self.snap(BG_C)
+        self.assertEqual(moved.find(roster.load(), snap), [('app-3d', OLD, C)])
+        self.assertEqual(moved.adopt(roster.load(), snap), [('app-3d', OLD, C)])
+
+        # 转走后原会话又在 .jsonl.gz 里继续聊过：continued-in 作废
+        D = 'd0000000-0000-4000-8000-00000000000d'
+        BG_D = dict(BG_C, id='d0000000', sessionId=D)
+        with gzip.open(str(sub / (C + '.jsonl.gz')), 'wt', encoding='utf-8') as gf3:
+            gf3.write(json.dumps(hop(C, D)) + '\n')
+            gf3.write(json.dumps({'type': 'assistant', 'sessionId': C, 'message': {'content': '又聊了一轮'}}) + '\n')
+        self.assertEqual(moved.find(roster.load(), self.snap(BG_D)), [])
+

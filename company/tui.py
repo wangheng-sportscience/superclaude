@@ -17,10 +17,10 @@ from . import disk, ext, layout, mail, moved, org, paths, posts, render, resume,
 
 ROSTER_BAD = '花名册读不了，先按上一份显示'
 REFRESH_BAD = '刷新出错，状态可能不准'
-CLICKABLE = ('person', 'outside', 'jump')
+CLICKABLE = ('person', 'outside')
 CONFIRM_SECONDS = 5.0
-SWITCHBACK_HINT_WINDOW = 600.0
 NOTICE_TTL = 60.0   # 接替结果这类提示在底栏留这么久自动清掉
+HEARTBEAT_INTERVAL = 15.0
 MAYBE_RUNNING = '上一次接替可能还在跑，再按 T 会再起一个'
 _EV = re.compile(
     rb'\x1b\[<(\d+);(\d+);(\d+)([Mm])'
@@ -46,16 +46,19 @@ class State:
     check: str = ''                   # 自检没过时的一句话，notice 空着才显示
     mtime: Optional[float] = None     # 上次读成功的花名册的修改时间
     usage_mtime: Optional[float] = None   # 上次观测进组织缓存的 Claude 额度文件修改时间
+    config_mtime: Optional[float] = None  # 上次观测进组织缓存的 Claude 登录配置文件修改时间
     top_engine: str = 'Claude'        # 花名册顶层当前默认引擎
+    quota_engine: str = 'Claude'      # 底部额度区主导引擎（总裁办公室优先，否则跟 top_engine）
     confirm_target: str = ''          # T 键第一步确认的目标（agy / claude）
     confirm_until: float = 0.0        # T 键确认截止时间戳
-    claude_recovered_at: Optional[float] = None   # Agy 模式下首次看到 Claude 额度恢复的时刻
     takeover_seen_at: float = 0.0     # 已读取的后台接替结果时间戳
     notice_until: float = 0.0         # notice 到这个时刻自动清掉；0 是不过期。会过期的提示不挡 T 键
     takeover_target: str = ''         # 本任务栏起的后台接替还没等到结果：方向（agy / claude）
     takeover_since: float = 0.0       # 那次后台接替起的时刻
     takeover_retry: str = ''          # 底栏提示「可能还在跑」时再两步确认就强起这个方向；提示被清掉或盖掉就不算（见 _retry）
     started: bool = False             # 是否已完成首次刷新
+    org_state: dict = field(default_factory=dict)   # 最近一次缓存的组织额度快照（供 _vis / spin / draw 复用）
+    grok_5h: bool = False             # 最近一次缓存的 Grok 是否有 5h 池（供 _vis / spin 零读盘算底栏高度）
 
 
 def parse_input(data: bytes) -> list:
@@ -82,7 +85,7 @@ def parse_input(data: bytes) -> list:
 
 
 def _rows(people, snap, archived):
-    reports = {p['id']: posts.latest_report(p['id']) for p in people}
+    reports = {p['id']: posts.latest_report(p['id'], with_body=False) for p in people}
     return render.build_rows(people, snap, reports, status.outside_waiting(snap, {'people': people, 'archived': archived}),
                              disk_alert=disk.current_alert())
 
@@ -100,9 +103,17 @@ def refresh(state) -> list:
         state.notice_until, state.takeover_target, state.takeover_retry = time.time() + NOTICE_TTL, '', ''
     snap = status.snapshot()
     lim = render.read_limits()
-    if lim.get('mtime') is not None and lim.get('mtime') != state.usage_mtime:
-        state.usage_mtime = lim['mtime']
-        org.observe(time.time(), lim)
+    try:
+        cfg_mtime = paths.claude_config().stat().st_mtime
+    except OSError:
+        cfg_mtime = None
+    if (lim.get('mtime') is not None and lim.get('mtime') != state.usage_mtime) or cfg_mtime != state.config_mtime:
+        state.usage_mtime, state.config_mtime = lim.get('mtime'), cfg_mtime
+        if lim.get('mtime') is not None or cfg_mtime is not None:
+            org.observe(time.time(), lim)
+    state.org_state = org.cached()
+    now_ts = time.time()
+    state.grok_5h = _grok_has_5h(render._pools(paths.grok_usage_file(), now_ts))
     status.maybe_refresh_agy()
     status.maybe_refresh_grok()
     disk.maybe_refresh()
@@ -111,10 +122,8 @@ def refresh(state) -> list:
     mail.maybe_start()
     try:
         hb = paths.cache_dir() / 'tui-heartbeat'
-        hb.parent.mkdir(parents=True, exist_ok=True)
-        hb.touch(exist_ok=True)
-        now_hb = time.time()
-        os.utime(str(hb), (now_hb, now_hb))
+        if not paths.stamp_fresh(hb, now_ts, HEARTBEAT_INTERVAL):
+            paths.touch_stamp(hb, now_ts)
     except OSError:
         pass
     state.check = selfcheck.summary()
@@ -147,6 +156,8 @@ def refresh(state) -> list:
     gone = sorted(p['id'] for p in state.people if p['id'] not in now)   # 只关这些人的页
     state.people, state.mtime, state.archived = people, mtime, doc.get('archived', [])
     state.top_engine = doc.get('engine') if doc.get('engine') in ('Claude', 'Agy') else 'Claude'
+    c = next((p for p in people if p.get('role') == 'console'), None)
+    state.quota_engine = ('Agy' if c.get('engine') in ('Agy', 'agy') else 'Claude') if c else state.top_engine
     if state.notice == ROSTER_BAD:
         state.notice = ''
     # 被删的人那页不去同步：同步要关掉它自己所在的标签页，关到一半它就没了，回不到原来那页
@@ -155,26 +166,16 @@ def refresh(state) -> list:
 
 
 def _takeover_hint(state, info, now: float) -> str:
+    if state.top_engine == 'Agy':
+        return ''
     lim = org.effective_limits(render.read_limits(), info, now)
     pools = [pair for pair in (lim['five'], lim['week']) if pair[0] is not None]
-    if state.top_engine == 'Agy':
-        recovered = bool(pools and all(pct < resume.HOT or (rst is not None and now >= rst) for pct, rst in pools))
-        if not recovered:
-            state.claude_recovered_at = None
-            return ''
-        if state.claude_recovered_at is None:
-            state.claude_recovered_at = now
-        if 0 <= now - state.claude_recovered_at < SWITCHBACK_HINT_WINDOW:
-            return 'Claude 已恢复 · 按 T 换回 Claude'
-        return ''
-    state.claude_recovered_at = None
-    long_exhausted = any(pct >= resume.HOT and rst is not None and (rst - now) > 90 * 60 for pct, rst in pools)
-    if not long_exhausted:
+    if not any(pct >= resume.HOT and rst is not None and (rst - now) > 90 * 60 for pct, rst in pools):
         return ''
     from . import takeover
     _, problems, has_data = takeover.agy_model_quota(None, now)   # 和接替预检同一个判定：预检会拒的不提示「按 T」
     if has_data and not problems:
-        return 'Claude 满额 · 切组织或按 T 换 agy' if render.has_other_org(info) else 'Claude 满额 · 按 T 接替到 agy'
+        return 'Claude 满额 · 切组织或按 T 换 Agy' if render.has_other_org(info) else 'Claude 满额 · 按 T 接替到 Agy'
     return ''
 
 
@@ -183,7 +184,7 @@ def _retry(state) -> str:
     return state.takeover_retry if state.notice == MAYBE_RUNNING else ''
 
 
-def bottom_notice(state, now=None) -> str:
+def bottom_notice(state, now=None, org_state=None) -> str:
     now_ts = time.time() if now is None else float(now)
     if state.confirm_target:
         if now_ts <= state.confirm_until:
@@ -201,37 +202,50 @@ def bottom_notice(state, now=None) -> str:
     existing = state.notice or state.check
     if existing:
         return existing
-    info = org.cached()
+    info = org.cached() if org_state is None else org_state
     switched = info.get('switched_at')
     if type(switched) in (int, float) and 0 <= now_ts - switched < 600:
-        return '已切到 %s · 浏览器扩展要重登' % org.label(info, 12)
+        return '已切到 %s · 浏览器扩展要重登' % org.label(info, 14)
     return _takeover_hint(state, info, now_ts)
 
 
-def bottom_height(h, org_state=None) -> int:
-    """单组织照旧；另一个组织摘要占一行。24 行起再加 Grok/agy 四行。"""
-    state = org.cached() if org_state is None else org_state
-    return (7 if h >= 24 else 3) + (1 if render.has_other_org(state) else 0)
+def _grok_has_5h(grok) -> bool:
+    return bool(isinstance(grok, dict) and any(k == '5h' for k, _ in (grok.get('pools') or ())))
+
+
+def bottom_height(h, org_state=None, grok_5h=None) -> int:
+    """底栏总行数，与 bottom_lines 返回行数一致。"""
+    cached = org.cached() if org_state is None else org_state
+    two = 1 if render.has_other_org(cached) else 0
+    if h < 24:
+        return 3 + two
+    if grok_5h is None:
+        grok_5h = _grok_has_5h(render._pools(paths.grok_usage_file(), time.time()))
+    return 10 + 2 * two + (1 if grok_5h else 0)
 
 
 def bottom_lines(state, w, h, now, org_state=None):
     cached = org.cached() if org_state is None else org_state
-    if state.top_engine == 'Agy':
-        notice = bottom_notice(state, now=now)
+    notice = bottom_notice(state, now=now, org_state=cached)
+    if state.quota_engine == 'Agy':
         h_lim = render.read_helper_limits(now, with_resets=True)
-        # 上方 agy；h>=24 时第四行固定是另一个桶，分界线下方每个 Claude 号一行、再一行 Grok
-        lines = render.agy_lines(h_lim.get('agy'), w, now, notice=notice, extra=h >= 24 or render.has_other_org(cached))
+        state.grok_5h = _grok_has_5h(h_lim.get('grok'))
+        lines = render.agy_lines(h_lim.get('agy'), w, now, notice=notice,
+                                 extra=True if h >= 24 else ('compact' if render.has_other_org(cached) else False))
         if h >= 24:
-            lines += render.agy_lower_lines(render.read_limits(), cached, h_lim.get('grok'), w, now)
+            lines += render.agy_lower_lines(render.read_limits(), cached, h_lim.get('grok'), w, now) + [render.switch_tip_line(w)]
         return lines
-    lines = render.claude_lines(render.read_limits(), w, now, bottom_notice(state, now=now), cached)
-    if h >= 24:
-        lines += render.helper_lines(render.read_helper_limits(now), w, now)
-    return lines
+    if h < 24:
+        return render.claude_lines(render.read_limits(), w, now, notice, cached)
+    h_lim = render.read_helper_limits(now, with_resets=True)
+    state.grok_5h = _grok_has_5h(h_lim.get('grok'))
+    return (render.claude_lines(render.read_limits(), w, now, notice, cached, full=True)
+            + render.claude_lower_lines(cached, h_lim, w, now)
+            + [render.switch_tip_line(w)])
 
 
 def _vis(state):
-    return max(1, state.size[1] - bottom_height(state.size[1]))
+    return max(1, state.size[1] - bottom_height(state.size[1], state.org_state, state.grok_5h))
 
 
 def _scroll(state, top):
@@ -262,10 +276,8 @@ def on_event(state, ev, now=None) -> list:
             target = state.confirm_target
             state.confirm_target, state.confirm_until = '', 0.0
             return [('takeover', target)]
-        hint = bottom_notice(state, now=now_ts)
-        if '按 T' not in hint and state.notice_until:   # 会过期的提示盖住了「按 T」，照样能按
-            hint = _takeover_hint(state, org.cached(), now_ts)
-        if '按 T' in hint:
+        bottom_notice(state, now=now_ts)
+        if not state.takeover_target:
             state.confirm_target = _retry(state) or ('claude' if state.top_engine == 'Agy' else 'agy')
             state.confirm_until = now_ts + CONFIRM_SECONDS
         return []
@@ -300,7 +312,9 @@ def on_event(state, ev, now=None) -> list:
 
 
 def perform_action(state, a) -> None:
-    state.notice_until = 0.0
+    is_sync = a[0] == 'sync'
+    if not is_sync:
+        state.notice_until = 0.0
     try:
         if a[0] == 'goto':
             layout.goto(a[1])
@@ -311,7 +325,7 @@ def perform_action(state, a) -> None:
             force, state.takeover_retry = _retry(state) == a[1], ''
             res = takeover.start_async(a[1], force=force)
             if res == 'started':
-                state.notice = '正在接替到 %s…' % a[1]
+                state.notice = '正在接替到 %s…' % ('Agy' if a[1] == 'agy' else 'Claude' if a[1] == 'claude' else a[1])
                 state.takeover_target, state.takeover_since = a[1], time.time()
             elif res == 'maybe':
                 state.notice, state.takeover_retry = MAYBE_RUNNING, a[1]
@@ -323,12 +337,12 @@ def perform_action(state, a) -> None:
         else:
             layout.sync_tabs(state.people, a[1])
     except ext.ExtError as e:
-        state.notice = str(e)
+        state.notice, state.notice_until = str(e), 0.0
         return
     except Exception as e:
-        state.notice = '操作出错：%s' % e
+        state.notice, state.notice_until = '操作出错：%s' % e, 0.0
         return
-    if state.notice not in (ROSTER_BAD, REFRESH_BAD) and not state.notice.startswith('正在接替'):
+    if not (is_sync and state.notice_until) and state.notice not in (ROSTER_BAD, REFRESH_BAD) and not state.notice.startswith('正在接替'):
         state.notice = ''   # 上一次操作的出错提示，这次做成了就清掉
 
 
@@ -373,24 +387,24 @@ def run(pid) -> None:
         except (OSError, ValueError):
             return False
 
-    def draw(win, tick, clear) -> bool:
+    def draw(tick, clear):
         w, h = state.size
         lines = ['\x1b[2J'] if clear else []
-        org_state = org.cached()
-        bh = bottom_height(h, org_state)
+        bottom = bottom_lines(state, w, h, time.time(), state.org_state)
+        bh = len(bottom)
+        state.top, cur_win = render.window(state.rows, state.top, max(1, h - bh))
         for j in range(max(0, h - bh)):
-            line = render.render_line(win[j][1], w, me, state.cur is not None and win[j][0] == state.cur, tick) if j < len(win) else ''
+            line = render.render_line(cur_win[j][1], w, me, state.cur is not None and cur_win[j][0] == state.cur, tick) if j < len(cur_win) else ''
             lines.append('\x1b[%d;1H%s\x1b[K' % (j + 1, line))
-        bottom = bottom_lines(state, w, h, time.time(), org_state)
         for j, line in enumerate(bottom):
             lines.append('\x1b[%d;1H%s%s\x1b[K' % (max(1, h - bh + 1 + j), line, render.RST))
-        return write_out(''.join(lines))
+        return cur_win if write_out(''.join(lines)) else None
 
     def spin(win, tick) -> bool:
         """只重画在忙的那几个小圆点，不整屏重画。"""
         dots = ['\x1b[%d;%dH%s%s%s%s' % (j + 1, r['indent'] + 2, render.SEL_BG if r['pid'] == me else '',
                                          render.fg('busy'), render.SPIN[tick % len(render.SPIN)], render.RST)
-                for j, (_, r) in enumerate(win[:max(0, state.size[1] - bottom_height(state.size[1]))])
+                for j, (_, r) in enumerate(win[:_vis(state)])
                 if r['kind'] == 'person' and r['cat'] == 'busy']
         return not dots or write_out(''.join(dots))
 
@@ -419,8 +433,8 @@ def run(pid) -> None:
             tick = int(time.time() * 7)
             if clear or flag['dirty']:
                 flag['dirty'] = False
-                state.top, win = render.window(state.rows, state.top, _vis(state))
-                if not draw(win, tick, clear):
+                win = draw(tick, clear)
+                if win is None:
                     return
             else:
                 if not spin(win, tick):

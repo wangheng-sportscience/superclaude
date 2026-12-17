@@ -50,6 +50,10 @@ class Case(unittest.TestCase):
         os.environ.update({k: str(v) for k, v in env.items()})
         os.environ.pop('CLAUDE_CODE_SESSION_ID', None)
         os.environ.pop('ANTIGRAVITY_CONVERSATION_ID', None)
+        from company import agyrun, mail, moved, paths, posts, status
+        for store in (paths._json_cache, posts._rep_cache, status._ctx, status._lim, status._miss,
+                      moved._seen, moved._miss, agyrun._handover_mail_cache, mail._idx_err_at):
+            store.clear()
 
     @staticmethod
     def _restore(old):

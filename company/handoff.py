@@ -1,5 +1,4 @@
 """换班：一个人背后的会话换成新开的。新会话先读岗位文件接手，旧会话留着、下岗。外部命令一律经 ext。"""
-import os
 import re
 import time
 from typing import Optional
@@ -123,7 +122,7 @@ def _handoff(p, snap, me, force: bool = False, from_run_loop: bool = False) -> t
             if busy_state == 'uncertain':
                 return 1, '「%s」没有换：查不准这个 agy 会话是不是正在别处打开着，稍后再试。' % title
             if busy_state == 'active':
-                return 1, '「%s」没有换：这个 agy 会话正在别处打开着，先关掉那边再换。' % title
+                return 1, '「%s」没有换：这个 Agy 会话正在别处打开着，先关掉那边再换。' % title
     if not sid and cur_eng != 'Agy':
         return 1, '「%s」花名册里没有会话 ID，没有可换的会话。还没开过的，在任务栏点它按回车新开；只记了会话名的，请总裁办公室核对花名册。' % title
     if snap.get('stale') and cur_eng == 'Claude':
@@ -168,16 +167,6 @@ def _handoff(p, snap, me, force: bool = False, from_run_loop: bool = False) -> t
         sent = time.time()
         has_full = cur_eng == 'Claude' and full_file is not None
         hid = agyrun.new_handover_id() if has_full else ''
-        try:
-            agyrun.update_state(p['id'], handover_stage='wait_turn' if has_full else '', handover_id=hid,
-                                handover_at=sent if has_full else 0.0,
-                                reconcile_started_at=0.0, reconcile_pid=0, checklist_reminded=False)
-        except OSError:
-            pass
-        if cur_eng == 'Claude':
-            agyrun.prepare_handover_files(p['id'])
-        else:
-            agyrun.cleanup_reconcile_temp_files(p['id'])
         report = posts.new_report_path(p['id'])
         pinned_model = p.get('model') if agy.is_agy_model(p.get('model')) else None
         use_model = agy.resolve_model(pinned_model)
@@ -194,7 +183,6 @@ def _handoff(p, snap, me, force: bool = False, from_run_loop: bool = False) -> t
                 % (sid[:8] if sid else title, title, post, paths.reports_dir(p['id']), tail_note, extra, report))
         if cur_eng == 'Claude' and full_file:
             text += '\n3. ' + agyrun.handover_rules_text(p, full_file, agyrun.checklist_file(p['id']))
-        mail.purge_residual(p['id'])
         # 交接类残信，排在已有信前面：新会话第一轮先读岗位文件和上一任摘录；没轮转就切回 Claude 时清残信会删掉它
         h_mail = mail.enqueue(p['id'], text, sender='系统换班', kind='handover', now=sent, prepend=True)
 
@@ -217,15 +205,26 @@ def _handoff(p, snap, me, force: bool = False, from_run_loop: bool = False) -> t
             except OSError:
                 pass
             raise
+        try:
+            mail.purge_residual(p['id'], keep=h_mail)
+        except OSError as e:
+            mail._append_failed_log('[%s] %s 换班清残信失败：%s\n' % (time.strftime('%m-%d %H:%M:%S'), p['id'], e))
         msg = '已换班：「%s」已在 agy 上开新会话接手（模型 %s），交接信已投进信箱，汇报将写进 %s。' % (title, use_model, report)
         try:
             agyrun.update_state(p['id'], align_skip='', failures=0, paused=False, last_state='ok', last_error='',
                                 handover_stage='wait_turn' if has_full else '', handover_id=hid,
                                 handover_at=sent if has_full else 0.0,
-                                reconcile_started_at=0.0, reconcile_pid=0, checklist_reminded=False, handoff_after_turn=False,
+                                reconcile_started_at=0.0, handoff_after_turn=False,
                                 last_turn_at=0.0, last_turn_sid='')   # 旧的暂停和换班标记不带进新会话
         except OSError as e:
             msg += 'agy 状态没写进（%s），任务栏可能还挂着旧的暂停。' % e
+        try:
+            if cur_eng == 'Claude':
+                agyrun.prepare_handover_files(p['id'])
+            else:
+                agyrun.cleanup_reconcile_temp_files(p['id'])
+        except OSError as e:
+            mail._append_failed_log('[%s] %s 换班准备交接文件失败：%s\n' % (time.strftime('%m-%d %H:%M:%S'), p['id'], e))
         mail.maybe_start()
         if me and sid and me == sid:
             msg += '你这一轮说完就停下，别再派活或改文件。'
@@ -239,11 +238,6 @@ def _handoff(p, snap, me, force: bool = False, from_run_loop: bool = False) -> t
         tail_file_c = agyrun.write_prev_tail(p['id'], sid, old_engine='Agy')
         if tail_file_c:
             tail_note_c = '同时先读上一任 agy 会话最近对话摘录 %s。' % tail_file_c
-        mail.purge_residual(p['id'])
-        try:
-            agyrun.clear_handover_state(p['id'])
-        except OSError:
-            pass
     name = '%s-%s' % (title.replace(' · ', '-'), time.strftime('%m%d-%H%M'))
     report = posts.new_report_path(p['id'])
     extra = (tail_note_c + (LEADER_EXTRA.format(roster=paths.roster_file()) if p['role'] == 'leader' else ''))
@@ -252,10 +246,13 @@ def _handoff(p, snap, me, force: bool = False, from_run_loop: bool = False) -> t
     try:
         job = ext.bg_new(name, text, c_model, c_effort, remote=p.get('role') in ext.REMOTE_ROLES)
     except ext.ExtError as e:
-        return 1, '没能在后台起新会话，没有换班：%s' % e
+        if str(e).startswith('命令起不来：'):
+            return 1, '没能在后台起新会话，没有换班：%s' % e
+        return 1, '没拿到新会话后台编号（可能已起，先核对 claude agents 里有没有「%s」再决定是否重试）：%s' % (name, e)
     sent = time.time()
     # 新会话已经起来了：后面出任何错都不能报没换，否则会再换一次、多开一份
     try:
+        from . import agyrun, mail
         new_sid = call._find_sid(job)
         if cur_eng == 'Agy':
             def finish_to_claude(d):
@@ -264,23 +261,25 @@ def _handoff(p, snap, me, force: bool = False, from_run_loop: bool = False) -> t
                 call._record(d, p['id'], report, sent, name, new_sid)
 
             roster.update(finish_to_claude)
-            try:
-                agyrun.update_state(p['id'], align_skip='', failures=0, paused=False,
-                                    last_state='ok', last_error='', handoff_after_turn=False)
-            except OSError:
-                pass
-            if not new_sid:
-                return 0, '已切回 Claude 并起新会话（后台编号 %s，模型 %s），暂未查到会话 ID，请总裁办公室核对。' % (job, c_model or '默认')
         else:
             if not new_sid:
                 raise LookupError('没查到它的会话 ID')
             roster.update(lambda d: call._record(d, p['id'], report, sent, name, new_sid))   # 旧 ID 进 old_sids
-            if paths.agy_state_dir(p['id']).exists():
-                from . import agyrun
-                try:
-                    agyrun.update_state(p['id'], handoff_after_turn=False)
-                except OSError:
-                    pass
+        try:
+            mail.purge_residual(p['id'])
+        except OSError as e:
+            mail._append_failed_log('[%s] %s 换班清残信失败：%s\n' % (time.strftime('%m-%d %H:%M:%S'), p['id'], e))
+        try:
+            agyrun.clear_handover_state(p['id'])
+            if cur_eng == 'Agy':
+                agyrun.update_state(p['id'], align_skip='', failures=0, paused=False,
+                                    last_state='ok', last_error='', handoff_after_turn=False)
+            else:
+                agyrun.update_state(p['id'], handoff_after_turn=False)
+        except OSError as e:
+            mail._append_failed_log('[%s] %s 换班清交接状态失败：%s\n' % (time.strftime('%m-%d %H:%M:%S'), p['id'], e))
+        if cur_eng == 'Agy' and not new_sid:
+            return 0, '已切回 Claude 并起新会话（后台编号 %s，模型 %s），暂未查到会话 ID，请总裁办公室核对。' % (job, c_model or '默认')
     except Exception as e:
         return 0, '新会话已起（后台编号 %s），花名册没改上，请总裁办公室核对；别再换一次。\n新会话名「%s」；原因：%s' % (job, name, e)
     msg = ('已换班：「%s」现在由新会话「%s」负责（后台编号 %s，模型 %s）。它先读岗位文件，把「我理解的现状和下一步」写进 %s'

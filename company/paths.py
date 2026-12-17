@@ -1,7 +1,47 @@
 """所有文件路径的唯一出处。每次调用都现读环境变量，测试可以随时改。"""
 import hashlib
+import json
 import os
 from pathlib import Path
+
+_json_cache = {}
+
+
+def cached_json(path, parse=None, with_stat=False):
+    """按 (st_mtime_ns, st_size) 缓存 JSON 文件解析结果；文件不在或读不了返回 None。"""
+    try:
+        st = path.stat()
+    except OSError:
+        return (None, None) if with_stat else None
+    key, k = (st.st_mtime_ns, st.st_size), str(path)
+    hit = _json_cache.get(k)
+    if hit and hit[0] == key:
+        return (hit[1], st) if with_stat else hit[1]
+    try:
+        raw = path.read_text(encoding='utf-8')
+    except OSError:
+        return (None, None) if with_stat else None
+    try:
+        val = json.loads(raw)
+        if parse is not None:
+            val = parse(val)
+    except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
+        val = None
+    _json_cache[k] = (key, val)
+    return (val, st) if with_stat else val
+
+
+def stamp_fresh(path: Path, now: float, interval: float, low: float = 0.0) -> bool:
+    try:
+        return low <= now - path.stat().st_mtime < interval
+    except OSError:
+        return False
+
+
+def touch_stamp(path: Path, now: float) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.touch(exist_ok=True)
+    os.utime(str(path), (now, now))
 
 
 def repo() -> Path:

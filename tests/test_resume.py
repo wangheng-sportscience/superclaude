@@ -39,7 +39,11 @@ def net(text='API Error: Connection refused — a firewall or proxy may be block
 
 
 def tool_result():
-    return {'type': 'user', 'toolUseResult': {'x': 1}, 'message': {'content': [{'type': 'tool_result', 'content': 'ok'}]}}
+    return {
+        'parentUuid': 'p1', 'isSidechain': False, 'promptId': 'pr1', 'type': 'user',
+        'message': {'role': 'user', 'content': [{'type': 'tool_result', 'content': 'ok'}]},
+        'uuid': 'u-tr', 'timestamp': T0, 'toolUseResult': {'x': 1},
+    }
 
 
 def assistant():

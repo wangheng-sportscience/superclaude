@@ -231,3 +231,23 @@ class AgyModelTest(Case):
                 self.assertFalse(agy.refresh_usage(now=2000.0))
                 self.assertEqual(paths.agy_usage_file().read_text(encoding='utf-8'), '{"old": true}')
 
+    def test_1_6_gpt_models_unified_across_is_agy_model_bucket_default_and_resolve(self):
+        for m in ('gpt-5', 'gpt-5-high', 'gpt-5.2-high'):
+            with self.subTest(m):
+                self.assertTrue(agy.is_agy_model(m))
+                self.assertEqual(agy.bucket(m), '3p')
+                self.assertEqual(agy.resolve_model(m), m)
+                self.assertEqual(agy.bucket(agy.resolve_model(m)), '3p')
+        f = Path(os.environ['COMPANY_AGY_SETTINGS'])
+        f.write_text(json.dumps({'model': 'GPT-5 (High)'}), encoding='utf-8')
+        d = agy.default_model()
+        r = agy.resolve_model()
+        self.assertEqual(d, 'gpt-5-high')
+        self.assertEqual(r, 'gpt-5-high')
+        self.assertEqual(agy.bucket(d), '3p')
+        self.assertEqual(agy.bucket(r), '3p')
+        self.assertFalse(agy.is_agy_model('claude-fable-5-2'))
+        with self.assertRaises(agy.AgyError):
+            agy.bucket('claude-fable-5-2')
+
+

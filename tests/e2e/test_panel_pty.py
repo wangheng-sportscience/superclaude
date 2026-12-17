@@ -147,11 +147,14 @@ class Term:
         os.close(self.fd)
 
 
-AGY_USAGE = {"fetched_at": time.time(), "usage": {
-    "gemini": {"five_hour": {"percent": 0, "reset": "2099-11-18T13:55:27Z"},
-               "weekly": {"percent": 4, "reset": "2099-12-17T00:00:00Z"}},
-    "3p": {"five_hour": {"percent": 12, "reset": "2099-11-18T14:55:27Z"},
-           "weekly": {"percent": 85, "reset": "2099-12-18T00:00:00Z"}}}}
+def _agy_usage(now=None):
+    t = time.time() if now is None else now
+    iso = lambda sec: time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(t + sec))
+    return {"fetched_at": t, "usage": {
+        "gemini": {"five_hour": {"percent": 0, "reset": iso(2 * 3600 + 30 * 60)},
+                   "weekly": {"percent": 4, "reset": iso(23 * 3600 + 45 * 60)}},
+        "3p": {"five_hour": {"percent": 12, "reset": iso(3 * 3600 + 30 * 60)},
+               "weekly": {"percent": 85, "reset": iso(4 * 86400 + 12 * 3600 + 1800)}}}}
 
 
 def _remove(pid):
@@ -184,7 +187,7 @@ class TestPanelPty(unittest.TestCase):
         (tmp / 'agents.json').write_text('[]', encoding='utf-8')
         (tmp / 'agy-settings.json').write_text('{"model": "Gemini 4 Neon (XHigh)"}', encoding='utf-8')
         (tmp / 'data' / 'cache').mkdir(parents=True, exist_ok=True)
-        (tmp / 'data' / 'cache' / 'agy-usage.json').write_text(json.dumps(AGY_USAGE), encoding='utf-8')
+        (tmp / 'data' / 'cache' / 'agy-usage.json').write_text(json.dumps(_agy_usage()), encoding='utf-8')
         # 种子里有会话 ID 的人都造一份对话记录：对话记录不在的会被当成没有会话、按回车新开（I4）
         (tmp / 'projects' / '-x').mkdir(parents=True)
         for p in json.loads((REPO / 'seed' / 'roster.json').read_text(encoding='utf-8'))['people']:
@@ -250,8 +253,8 @@ class TestPanelPty(unittest.TestCase):
                 fcntl.flock(f, fcntl.LOCK_UN)
 
     def test_starts_and_shows_everyone(self):
-        words = ('SuperCompany', 'claude × agy', '总裁办公室', 'App 开发部', '数据专项组', 'ToB 业务部',
-                 '研究部', '外包 Agent', '5h', 'Week', 'Grok', 'agy', 'Gem', '3P')
+        words = ('SuperCompany', 'Claude × Agy', '总裁办公室', 'App 开发部', '数据专项组', 'ToB 业务部',
+                 '研究部', '外包 · 按次叫', '5h', 'Week', 'Grok', 'Agy', 'Gem', '3P')
         missing = lambda: [w for w in words if w not in self.term.text()]
         poll(lambda: not missing(), 5)
         self.assertEqual(missing(), [])
@@ -266,12 +269,22 @@ class TestPanelPty(unittest.TestCase):
         self.assertEqual(render.dw(line), 35)
 
     def test_percent_of_agy_not_erased_by_clear_to_eol(self):
-        # 写满最后一列再「清到行尾」可能擦掉最后一个字符：真实 zellij 画面里 agy 两行的百分号要完整
-        poll(lambda: any('Gem' in x for x in self.screen()), 5)
+        # 写满最后一列再「清到行尾」可能擦掉最后一个字符：真实 zellij 画面里 Agy Gem / 3P 进度条行的百分比与时长都要完整，且行尾留空一列
+        poll(lambda: any('Agy Gem' in x for x in self.screen()) and any('Agy 3P' in x for x in self.screen()), 5)
         scr = self.screen()
-        lg = next(x for x in scr if 'Gem' in x)
-        l3 = next(x for x in scr if '3P' in x)
-        self.assertTrue(lg.rstrip().endswith('4%') and l3.rstrip().endswith('85%'), (lg, l3))
+        ig = next(i for i, x in enumerate(scr) if 'Agy Gem' in x)
+        i3 = next(i for i, x in enumerate(scr) if 'Agy 3P' in x)
+        lg5, lgw, l35, l3w = scr[ig], scr[ig + 1], scr[i3], scr[i3 + 1]
+        self.assertRegex(lg5.rstrip(), r' 0%\s+2h\d{2}m$')
+        self.assertRegex(lgw.rstrip(), r' 4%\s+23h\d{2}m$')
+        self.assertRegex(l35.rstrip(), r' 12%\s+3h\d{2}m$')
+        self.assertRegex(l3w.rstrip(), r' 85%\s+4d12h$')
+        for row in (lg5, lgw, l35, l3w):
+            self.assertLessEqual(render.dw(row.rstrip()), 35, row)
+            if render.dw(row) >= 36:
+                self.assertEqual(render.dw(row), 36, row)
+                self.assertTrue(row.endswith(' '), row)
+        self.assertEqual(render.dw(lgw.rstrip()), 35, lgw)
 
     def test_click_switches_tab_and_focus(self):
         here = self.active_tab()

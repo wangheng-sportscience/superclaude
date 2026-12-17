@@ -29,9 +29,6 @@ class _EngineCmd(dict):
     def values(self):
         return [self[k] for k in self]
 
-    def items(self):
-        return [(k, self[k]) for k in self]
-
 
 ENGINE_CMD = _EngineCmd({'Grok': ['grok'], 'Agy': []})   # DeepSeek 没有对话界面，只在后台被叫
 _TABLE_ONLY = frozenset('|-: \t─━│┃┼├┤┬┴╋┌┐└┘')
@@ -139,6 +136,21 @@ def _report_lines(report, size=None, budget=None):
     return out + content
 
 
+HANDOVER_NOTE = '旧对话已导出，新一任读完、DeepSeek 对完、补完漏就接手完成；期间别给它派新活。'
+
+
+def _handover_lines(hp: tuple, columns: int) -> list:
+    step, total, label, sec = hp
+    prefix = '交接中 '
+    suffix = ' %d/%d %s · %s' % (step, total, label, '%ds' % sec if sec < 60 else '%dm%02ds' % divmod(sec, 60))
+    free = columns - 2 - render.dw(prefix) - render.dw(suffix)
+    n = min(30, free - 2) if free >= 4 else (2 if free >= 2 else 0)
+    if not n:
+        return [render.clip('交接中' + suffix, max(0, columns - 2)), HANDOVER_NOTE]
+    fill = max(0, min(n, int(round(n * (step - 0.5) / total))))
+    return [prefix + render.fg('busy') + '█' * fill + render.fg('off') + '░' * (n - fill) + render.RST + suffix, HANDOVER_NOTE]
+
+
 def _hold_claude(s_cur):
     return bool(s_cur and (
         s_cur.get('busy')
@@ -148,7 +160,7 @@ def _hold_claude(s_cur):
     ))
 
 
-def plan(person, snap, report, size=None):
+def plan(person, snap, report, size=None, doc=None):
     """返回 (说明几行, 按回车运行的命令或 None, up)。up 为真：按回车先 call.open_bg 在后台起会话，再 attach 它（此时命令是 None）。"""
     size = (100, 40) if size is None else size
 
@@ -186,34 +198,36 @@ def plan(person, snap, report, size=None):
             lines += ['', '最近帮过：'] + history
         return finish(lines, list(cmd) if cmd else None, False)
     if engine == 'Agy':
-        from . import agyrun
+        st = agyrun.read_state(person['id'])
+        hp = agyrun.handover_progress(person['id'], st=st)
         now_txt = status.of(person, snap, report)[1]
         if agyrun.is_busy(person['id']):
             tail = agyrun.read_turn_log_tail(person['id'], 12)
-            lines = ['这是一个 agy 会话，正在后台跑一轮（%s）。' % now_txt, '',
-                     '按回车：先看这一轮的实时日志，这一轮一结束自动打开 agy 界面（退出 agy 后自动回到这里）。']
+            lines = ['这是一个 Agy 会话，正在后台跑一轮（%s）。' % now_txt, '',
+                     '按回车：先看这一轮的实时日志，这一轮一结束自动打开 Agy 界面（退出 Agy 后自动回到这里）。']
             if tail:
                 lines += ['', '最近进展：'] + ['  ' + x for x in tail]
-            return finish(lines, ext.argv_agy_open(person['id'], wait=True), False)
-        lines = ['这是一个 agy 岗位会话，现在的状态：%s。' % now_txt, '',
-                 '按回车，直接打开它的 agy 交互界面（带 --mode auto --remote-control，手机/网页 antigravity.google.com 同步可看）。']
-        why = str(agyrun.read_state(person['id']).get('last_error') or '')
-        if why.startswith(agyrun.SKIPPED_BACK):   # 任务栏只放得下短句，原因整句在这
-            lines.insert(1, why)
+        else:
+            lines = ['这是一个 Agy 岗位会话，现在的状态：%s。' % now_txt, '',
+                     '按回车，直接打开它的 Agy 交互界面（带 --mode auto --remote-control，手机/网页 antigravity.google.com 同步可看）。']
+            why = str(st.get('last_error') or '')
+            if why.startswith(agyrun.SKIPPED_BACK):   # 任务栏只放得下短句，原因整句在这
+                lines.insert(1, why)
+        if hp:
+            lines = _handover_lines(hp, size[0]) + [''] + lines
         return finish(lines, ext.argv_agy_open(person['id'], wait=True), False)
     try:
-        want_eng = roster.target_engine(roster.load(), person)
+        want_eng = roster.target_engine(roster.load() if doc is None else doc, person)
     except roster.LOAD_ERRORS:
         want_eng = engine
     sid = person.get('sid')
     s_cur = snap['by_sid'].get(sid) if sid else None
     if want_eng == 'Agy' and not _hold_claude(s_cur):
-        lines = ['该岗位目标引擎已切到 agy（当前尚未完成对齐）。', '',
-                 '按回车，自动完成引擎对齐并打开它的 agy 交互界面。']
-        from . import agyrun
+        lines = ['该岗位目标引擎已切到 Agy（当前尚未完成对齐）。', '',
+                 '按回车，自动完成引擎对齐并打开它的 Agy 交互界面。']
         skip = agyrun.read_state(person['id']).get('align_skip')
-        if skip:   # 和 agy 那边「没切回 Claude」一样：任务栏只放短句，原因整句在这
-            lines.insert(1, '没切到 agy：%s' % skip)
+        if skip:   # 和 Agy 那边「没切回 Claude」一样：任务栏只放短句，原因整句在这
+            lines.insert(1, '没切到 Agy：%s' % skip)
         return finish(lines, ext.argv_agy_open(person['id'], wait=True), False)
     if not sid and person.get('session'):
         return finish(['上次已经派出这个会话，但还没查到会话 ID。',
@@ -266,7 +280,7 @@ def _inbox(width=None):
     rank = {'console': 0, 'leader': 1}
     blocks, staff = [], []
     for p in sorted(roster.people(doc), key=lambda p: rank.get(p.get('role'), 2)):   # sorted 稳定：同级保持任务栏上的顺序
-        report = posts.latest_report(p['id'])
+        report = posts.latest_report(p['id'], with_body=False)
         cat, text = status.of(p, snap, report)
         decisions = open_decisions.get(p['id'], [])
         if cat != 'wait' and not decisions:
@@ -275,6 +289,8 @@ def _inbox(width=None):
             staff.append('%s（%s）' % (roster.title(p), text))
             continue
         fresh = bool(report) and report.get('state') in ('等回答', '等验收')   # 汇报说的就是它现在在等的事
+        if fresh:
+            report = posts.latest_report(p['id'], with_body=True) or report
         when = time.strftime('（%m-%d %H:%M 的汇报）', time.localtime(report['mtime'])) if fresh else ''
         block = [('who', x) for x in fold('%s\u3000%s%s' % (roster.title(p), text, when))]
         decision_items = []
@@ -314,7 +330,11 @@ def _inbox(width=None):
 def inbox_lines(width=None) -> list:
     """「等你的事」清单（不带颜色）：拍板页待办在前，花名册上在等老板的人各列本机事项和旧汇报小节；
     总裁办公室和 leader 排前面，员工只列名字，任务栏以外的只报个数。只读，不记状态；width 给了就按它折行。"""
-    return [text for _, text in _inbox(width)]
+    try:
+        return [text for _, text in _inbox(width)]
+    except (RecursionError,) + roster.LOAD_ERRORS as e:
+        raw = str(e) if isinstance(e, roster.RosterError) else ('清单读不了：%s' % e)
+        return [' '.join(raw.splitlines())]
 
 
 def plan_outside(size=None):
@@ -435,8 +455,7 @@ def _screen(pid, fresh=False, size=None):
             doc = roster.load()
             p = roster.by_id(doc, pid)
             if p and p.get('role') != 'helper' and roster.target_engine(doc, p) != p.get('engine', 'Claude'):
-                from . import agyrun
-                res, detail = agyrun.align_person(pid)
+                res, detail = agyrun.align_person(pid, wait_grace=True)
                 if res in ('skip', 'fail'):
                     align_err = detail
                 snap = status.snapshot(0)
@@ -452,12 +471,15 @@ def _screen(pid, fresh=False, size=None):
     if align_err and roster.target_engine(doc, p) == 'Agy' and p.get('engine', 'Claude') != 'Agy':
         s_cur = snap['by_sid'].get(p.get('sid')) if p.get('sid') else None
         if not _hold_claude(s_cur):
-            head = ['该岗位目标引擎已切到 agy（当前尚未完成对齐）。', '', '暂无法切到 agy：%s' % align_err]
+            head = ['该岗位目标引擎已切到 Agy（当前尚未完成对齐）。', '', '暂无法切到 Agy：%s' % align_err]
             budget = ((100, 40) if size is None else size)[1] - 7 - len(head)
             return roster.title(p), head + _report_lines(rep, size, budget), None, False, p.get('sid')
-    lines, argv, up = plan(p, snap, rep, size=size)
-    if align_err and align_err not in '\n'.join(lines):
-        lines = [lines[0], '暂无法完成引擎对齐：%s' % align_err] + lines[1:]
+    lines, argv, up = plan(p, snap, rep, size=size, doc=doc)
+    if align_err:
+        if align_err not in '\n'.join(lines):
+            lines = [lines[0], '暂无法完成引擎对齐：%s' % align_err] + lines[1:]
+        if roster.target_engine(doc, p) == 'Claude' and p.get('engine') == 'Agy' and not agyrun.is_busy(pid):
+            argv = None
     return roster.title(p), lines, argv, up, p.get('sid')
 
 

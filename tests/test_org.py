@@ -148,7 +148,7 @@ class TestOrg(Case):
         self.config()
         org.observe(100, self.limits(mtime=95, five=(70, 5000), week=(51, 9000)))
         state = self.state()
-        self.assertEqual(set(state), set(old))
+        self.assertEqual(set(state) - {'seen'}, set(old))
         self.assertEqual(state['orgs']['org-b'], other)
         self.assertEqual(state['orgs']['org-a'], {'name': '甲组织', 'type': 'claude_max', 'five': [70, 5000], 'week': [74, 9000], 'seen_at': 100})
 
@@ -157,9 +157,9 @@ class TestOrg(Case):
             org.effective_limits(self.limits(), org._blank())
 
     def test_labels_personal_orgs_and_clip_display_width(self):
-        for kind, want in (('claude_max', '个人 Max'), ('claude_pro', '个人 Pro'), ('team', '个人')):
+        for kind in ('claude_max', 'claude_pro', 'team'):
             with self.subTest(kind=kind):
-                self.assertEqual(org.label({'name': "someone@example.com's Organization", 'type': kind}, 30), want)
+                self.assertEqual(org.label({'name': "someone@example.com's Organization", 'type': kind}, 30), 'Claude')
         self.assertEqual(org.label({'name': '甲乙丙丁', 'type': 'team'}, 5), '甲乙')
         self.assertEqual(org.label({'name': 'abcdef', 'type': 'team'}, 0), '')
 
@@ -205,10 +205,10 @@ class TestOrg(Case):
 class TestLabelTier(Case):
     def test_label_shows_max_multiplier_from_recorded_tier(self):
         from company import org
-        self.assertEqual(org.label({'name': '某公司', 'type': 'claude_team', 'tier': 'default_claude_max_5x'}, 99), '团队 Max×5')
-        self.assertEqual(org.label({'name': 'a@b.c', 'type': 'claude_max', 'tier': 'default_claude_max_20x'}, 99), '个人 Max×20')
-        self.assertEqual(org.label({'name': 'a@b.c', 'type': 'claude_max'}, 99), '个人 Max')
-        self.assertEqual(org.label({'name': '某公司', 'type': 'claude_team'}, 99), '团队')
+        self.assertEqual(org.label({'name': '某公司', 'type': 'claude_team', 'tier': 'default_claude_max_5x'}, 99), 'Claude×5')
+        self.assertEqual(org.label({'name': 'a@b.c', 'type': 'claude_max', 'tier': 'default_claude_max_20x'}, 99), 'Claude×20')
+        self.assertEqual(org.label({'name': 'a@b.c', 'type': 'claude_max'}, 99), 'Claude')
+        self.assertEqual(org.label({'name': '某公司', 'type': 'claude_team'}, 99), 'Claude')
         self.assertEqual(org.label({'name': '某公司', 'type': 'claude_enterprise'}, 99), '某公司')
 
     def test_current_and_cache_record_tier(self):

@@ -9,11 +9,13 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from typing import Optional
 
 
 _DETACHED = []
+_DETACHED_LOCK = threading.Lock()
 
 
 class ExtError(Exception):
@@ -61,11 +63,11 @@ def copy(text) -> bool:
     return _run(['/usr/bin/pbcopy'], 5, text_in=text)[0] == 0
 
 
-def image_preview(path, edge=1600, quality=80):
-    """给一张图出一份小的 JPEG（系统自带的 sips，长边不超过 edge）。做不出来回 None，不抛错。"""
+def image_preview(path):
+    """给一张图出一份小的 JPEG（系统自带的 sips，长边不超过 1600）。做不出来回 None，不抛错。"""
     with tempfile.TemporaryDirectory() as directory:
         out = os.path.join(directory, 'preview.jpg')
-        argv = ['/usr/bin/sips', '-s', 'format', 'jpeg', '-s', 'formatOptions', str(quality), '-Z', str(edge), path, '--out', out]
+        argv = ['/usr/bin/sips', '-s', 'format', 'jpeg', '-s', 'formatOptions', '80', '-Z', '1600', path, '--out', out]
         try:
             if _run(argv, 60)[0] != 0:
                 return None
@@ -75,22 +77,19 @@ def image_preview(path, edge=1600, quality=80):
             return None
 
 
-def start_detached(argv, env=None):
-    """起了就不管：输出全去 DEVNULL，新会话组，不 wait；默认剥掉调用者会话身份变量，下次启动前仅 poll 回收已结束句柄。
+def start_detached(argv):
+    """起了就不管：输出全去 DEVNULL，新会话组，不 wait；剥掉调用者会话身份变量，下次启动前仅 poll 回收已结束句柄。
     起成了返回子进程 pid（真值），起不了返回 False。"""
-    for process in _DETACHED[:]:
-        if process.poll() is not None:
-            _DETACHED.remove(process)
-    if env is None:
-        env = os.environ.copy()
-        env.pop('CLAUDE_CODE_SESSION_ID', None)
-        env.pop('ANTIGRAVITY_CONVERSATION_ID', None)
+    from . import agy
+    with _DETACHED_LOCK:
+        _DETACHED[:] = [p for p in _DETACHED if p.poll() is None]
     try:
         process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                   env=env, start_new_session=True, close_fds=True)
+                                   env=agy.env(), start_new_session=True, close_fds=True)
     except (OSError, ValueError, subprocess.SubprocessError):
         return False
-    _DETACHED.append(process)
+    with _DETACHED_LOCK:
+        _DETACHED.append(process)
     return process.pid
 
 
@@ -98,11 +97,11 @@ def _agy_print_args(args) -> bool:
     return any(a in ('-p', '--print', '--prompt') or a.startswith(('--print=', '--prompt=')) for a in args)
 
 
-def helpers_busy(timeout=3):
+def helpers_busy():
     """哪些外包 Agent 正在后台干活，如 ['Agy']。只认没有终端的进程：leader 用 `agy -p` / `grok -p` 派的活；
     他自己开着界面的（有终端）和 agy 常驻守护进程不算。查不了就当没有，不抛异常。COMPANY_PS 没设就用 ps。"""
     try:
-        rc, _, stdout = _run([os.environ.get('COMPANY_PS') or 'ps', '-axo', 'tty=,command='], timeout)
+        rc, _, stdout = _run([os.environ.get('COMPANY_PS') or 'ps', '-axo', 'tty=,command='], 3)
     except ExtError:
         return []
     busy = set()
@@ -157,6 +156,9 @@ def git_status(directory) -> str:
     return stdout.strip() if rc == 0 else '（git status 退出码 %d：%s）' % (rc, out.strip()[:200])
 
 
+_STOP_SIGS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+
+
 def _stop_group(process):
     def send(sig):   # False：组没了。macOS 上组里只剩还没被收走的僵尸时报的是「没权限」，也算没了
         try:
@@ -165,12 +167,7 @@ def _stop_group(process):
         except OSError:
             return False
 
-    old = {}
-    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):   # 收尾中再来一次不能被打断，否则 KILL 发不出去，外包没人管了
-        try:
-            old[sig] = signal.signal(sig, signal.SIG_IGN)
-        except ValueError:   # 不在主线程：设不了，照旧
-            pass
+    old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, _STOP_SIGS)   # 收尾期间阻塞排队，收完组立刻投递，不丢终止信号
     try:
         send(signal.SIGTERM)
         deadline = time.monotonic() + KILL_AFTER
@@ -181,9 +178,7 @@ def _stop_group(process):
             send(signal.SIGKILL)
         process.wait()
     finally:
-        for sig, handler in old.items():
-            if handler is not None:   # None：原来的处理不是 Python 装的，还原不了
-                signal.signal(sig, handler)
+        signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
 
 
 def _append_git_status(text: str, cwd: str) -> str:
@@ -257,9 +252,9 @@ def run_helper(engine, prompt, cwd, out, timeout, on_start=None, model=None):
                 if on_start:   # 登记也在保护之内：这一步被打断，外包同样要跟着停
                     on_start(process.pid)
                 rc = process.wait(timeout=timeout)
+                _stop_group(process)   # 正常退出也清同进程组残留子进程，免得跑完还在后台改文件
                 if engine != 'agy':
                     return rc, False
-                _stop_group(process)   # 正常退出也清同进程组残留子进程，免得跑完还在后台改文件
                 f_out.close(); f_err.close()
                 f_out = f_err = None
                 with open(raw_files[0], 'rb') as f:
@@ -314,14 +309,14 @@ def attached(job, name, sid) -> Optional[bool]:
     return any(('attach ' + x) in line for line in stdout.splitlines() for x in wanted)
 
 
-def claude_out(args, timeout=8):
+def claude_out(args):
     """（退出码, 合并输出）；起不来抛 ExtError。"""
-    rc, out, _ = _run([_claude()] + list(args), timeout)
+    rc, out, _ = _run([_claude()] + list(args), 8)
     return rc, out
 
 
-def zellij_out(args, timeout=5):
-    rc, out, _ = _run(zellij_argv(*args), timeout)
+def zellij_out(args):
+    rc, out, _ = _run(zellij_argv(*args), 5)
     return rc, out
 
 
@@ -345,13 +340,13 @@ class CopyStarted(ExtError):
         self.job = job
 
 
-def _bg(argv, prompt, timeout=60):
+def _bg(argv, prompt):
     """prompt 是 None：不发任何话，会话起来停在空闲，不跑一轮。"""
     if prompt is not None:
         if prompt.lstrip().startswith('-'):
             prompt = '任务：\n' + prompt  # 以 - 开头会被 claude 当成选项
         argv = argv + [prompt]
-    rc, out, _ = _run(argv, timeout, cwd=os.path.expanduser('~'))
+    rc, out, _ = _run(argv, 60, cwd=os.path.expanduser('~'))
     m = re.search(r'backgrounded · (\w+)', out)
     if not m:
         raise ExtError('取不到后台编号，输出末尾：' + out[-600:], out)
@@ -427,10 +422,10 @@ def tabs():
         raise ExtError('zellij list-tabs 输出看不懂', out) from e
 
 
-def agy_usage(timeout=30) -> tuple:
+def agy_usage() -> tuple:
     """查一次 agy 套餐额度（JSON），返回 (退出码, stdout)。"""
     from . import agy
-    rc, _, stdout = _run([agy.binary(), 'usage', '--json'], timeout, env=agy.env())
+    rc, _, stdout = _run([agy.binary(), 'usage', '--json'], 30, env=agy.env())
     return rc, stdout
 
 
@@ -462,24 +457,23 @@ def _conv_unsure(why: str) -> None:
     return None
 
 
-def agy_active_conversations(timeout=10) -> Optional[set]:
+def agy_active_conversations() -> Optional[set]:
     """当前在手机/网页或别处处于 active 的 agy 会话 ID（小写）集合。
     首行明说 0 条（Saved conversations: 0 / No saved conversations）返回空集合。
     子命令失败、超时、输出里找不到带 ID 和 STATUS 的表头时返回 None（不确定：调用方当作开着，不抢）。
     按表头里 ID、STATUS 两列的起止位置取值，不写死第几列。带 UUID 的行算数据行，别的行（页脚、空行）跳过；
     数据行切出来 ID 不是 UUID 或 STATUS 空着（列错位），或首行「Saved conversations: N」和数据行数对不上，都返回 None。"""
     try:
-        rc, _, out = agy_out(['conversations', 'list', '--limit', '0', '--sort', 'age'], timeout=timeout)
+        rc, _, out = agy_out(['conversations', 'list', '--limit', '0', '--sort', 'age'], timeout=10)
     except ExtError as e:
         return _conv_unsure('agy conversations list 跑不起来：%s' % e)
     if rc != 0:
         return _conv_unsure('agy conversations list 退出码 %d' % rc)
-    if re.match(r'\s*(?:Saved conversations:\s*0\b|No saved conversations)', out):   # 明确一条都没有：没人开着
-        return set()
+    zero = bool(re.search(r'(?m)^\s*(?:Saved conversations:\s*0+\b|No saved conversations)', out))
     lines = out.splitlines()
     head = next((i for i, line in enumerate(lines) if {'ID', 'STATUS'} <= set(line.split())), None)
     if head is None:
-        return _conv_unsure('输出里找不到带 ID、STATUS 的表头')
+        return set() if zero else _conv_unsure('输出里找不到带 ID、STATUS 的表头')
     cols = [(m.group(), m.start()) for m in re.finditer(r'\S+', lines[head])]
     span = {name: (start, cols[k + 1][1] if k + 1 < len(cols) else None) for k, (name, start) in enumerate(cols)}
 
@@ -497,9 +491,11 @@ def agy_active_conversations(timeout=10) -> Optional[set]:
             return _conv_unsure('第 %d 行的 ID / STATUS 列对不上表头' % k)
         if state == 'active':
             active.add(sid.lower())
-    total = re.match(r'\s*Saved conversations:\s*(\d+)', out)
+    total = re.search(r'(?m)^\s*Saved conversations:\s*(\d+)', out)
     if total and int(total.group(1)) != rows:
         return _conv_unsure('首行说 %s 条，解析出 %d 条' % (total.group(1), rows))
+    if rows == 0 and not (total or zero):
+        return _conv_unsure('找到表头但未解析出任何会话行')
     return active
 
 

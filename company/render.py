@@ -1,10 +1,9 @@
 """任务栏的行和画法：全是纯函数，把花名册和状态变成一行行数据，再画成宽度正好的带色字符串。"""
-import json
 import math
 import re
 import time
 import unicodedata
-from datetime import datetime, timezone
+from datetime import datetime
 
 from . import org, paths, status
 
@@ -15,20 +14,17 @@ FG = {'text': '205;214;244', 'dim': '127;132;156', 'accent': '137;180;250',
       'lead': '250;179;135',      # leader 的名字用橙色
       'console': '148;226;213',   # 总裁办公室：青色加粗
       'five_tag': '137;220;235', 'five_ok': '137;220;235', 'five_warn': '116;199;236',   # 5h 冷色轨（冰青 → 宝石蓝）
-      'week_tag': '203;166;247', 'week_ok': '203;166;247', 'week_warn': '250;179;135',   # Week/Month 暖色轨（薰衣草紫 → 暖琥珀）
-      'other': '205;214;244'}
-RST, BOLD, UNBOLD = '\x1b[0m', '\x1b[1m', '\x1b[22m'
+      'week_tag': '203;166;247', 'week_ok': '203;166;247', 'week_warn': '250;179;135'}  # Week/Month 暖色轨（薰衣草紫 → 暖琥珀）
+RST, BOLD, ITALIC, UNBOLD = '\x1b[0m', '\x1b[1m', '\x1b[3m', '\x1b[22m'
 SEL_BG = '\x1b[48;2;49;50;68m'
 ALERT = '\x1b[48;2;243;139;168m\x1b[38;2;30;30;46m' + BOLD   # 额度用完：红底深字整行
+ENGINE_ICONS = {'Claude': ('✻', '217;119;87'), 'Agy': ('✦', '137;220;235'),
+                'Grok': ('⬢', '205;214;244'), 'DeepSeek': ('◗', '77;107;254')}
 _ANSI = re.compile(r'\x1b\[[0-9;]*m')
 
 
 def fg(name):
-    return '\x1b[38;2;%sm' % FG[name]
-
-
-def _c(rgb):
-    return '\x1b[38;2;%sm' % rgb
+    return '\x1b[38;2;%sm' % FG.get(name, name)
 
 
 def _bg(rgb):
@@ -41,13 +37,13 @@ _PX_E, _PX_D = '245;248;255', '30;30;46'
 
 
 def _mascot(slot):
-    """6×6 双核像素吉祥物（左暖橙 Claude × 右冰青 agy，3 行半块字符渲染，显示宽度恒为 6 列）。"""
+    """6×6 双核像素吉祥物（左暖橙 Claude × 右冰青 Agy，3 行半块字符渲染，显示宽度恒为 6 列）。"""
     if slot == 0:
-        return _c(_PX_C) + '▄█▄' + _c(_PX_A) + '▄█▄' + RST
+        return fg(_PX_C) + '▄█▄' + fg(_PX_A) + '▄█▄' + RST
     if slot == 1:
-        return (_c(_PX_C) + _bg(_PX_C2) + '▀' + _c(_PX_E) + _bg(_PX_C) + '▀' + _c(_PX_D) + _bg(_PX_C) + '▀'
-                + _c(_PX_D) + _bg(_PX_A) + '▀' + _c(_PX_E) + _bg(_PX_A) + '▀' + _c(_PX_A) + _bg(_PX_A2) + '▀' + RST)
-    return ' ' + _c(_PX_C2) + '█' + _c(_PX_C) + '▀' + _c(_PX_A) + '▀' + _c(_PX_A2) + '█' + RST + ' '
+        return (fg(_PX_C) + _bg(_PX_C2) + '▀' + fg(_PX_E) + _bg(_PX_C) + '▀' + fg(_PX_D) + _bg(_PX_C) + '▀'
+                + fg(_PX_D) + _bg(_PX_A) + '▀' + fg(_PX_E) + _bg(_PX_A) + '▀' + fg(_PX_A) + _bg(_PX_A2) + '▀' + RST)
+    return ' ' + fg(_PX_C2) + '█' + fg(_PX_C) + '▀' + fg(_PX_A) + '▀' + fg(_PX_A2) + '█' + RST + ' '
 
 
 def _render_header(row, width):
@@ -58,7 +54,7 @@ def _render_header(row, width):
     if slot == 0:
         badge = wait if split else right
         if width >= 22 and (not badge or 21 + 1 + dw(badge) + 1 <= width):
-            brand = (BOLD + _c(_PX_C) + 'Super' + _c(_PX_G) + 'Com' + _c(_PX_A) + 'pa' + _c(_PX_A2) + 'ny' + RST)
+            brand = (BOLD + fg(_PX_C) + 'Super' + fg(_PX_G) + 'Com' + fg(_PX_A) + 'pa' + fg(_PX_A2) + 'ny' + RST)
             rtxt = (badge + ' ') if badge else ''
             rcol = 'hot' if badge == '状态可能过期' else 'wait'
             return '  ' + _mascot(0) + ' ' + brand + ' ' * (width - 21 - dw(rtxt)) + (fg(rcol) + rtxt + RST if rtxt else '')
@@ -66,15 +62,15 @@ def _render_header(row, width):
             rtxt = clip(right, max(0, width - 1))
             rtxt = (rtxt + ' ') if rtxt else ''
             return ' ' * (width - dw(rtxt)) + fg('wait') + rtxt + RST
-        return BOLD + _c(_PX_C) + pad(' SuperCompany', width) + RST
+        return BOLD + fg(_PX_C) + pad(' SuperCompany', width) + RST
     if slot == 1:
         if width >= 21:
-            sub = BOLD + _c(_PX_C) + 'claude' + UNBOLD + _c(_PX_M) + ' × ' + BOLD + _c(_PX_A) + 'agy' + RST
+            sub = BOLD + fg(_PX_C) + 'Claude' + UNBOLD + fg(_PX_M) + ' × ' + BOLD + fg(_PX_A) + 'Agy' + RST
             extra = '状态可能过期 ' if (split and 21 + 1 + dw('状态可能过期 ') <= width) else ''
             return '  ' + _mascot(1) + ' ' + sub + ' ' * (width - 21 - dw(extra)) + (fg('hot') + extra + RST if extra else '')
-        return _c(_PX_M) + pad(' claude×agy', width) + RST
+        return fg(_PX_M) + pad(' Claude×Agy', width) + RST
     if width >= 21:
-        bar = _c(_PX_C) + '━━━━━' + _c(_PX_M) + '·' + _c(_PX_A) + '━━━━━━' + RST
+        bar = fg(_PX_C) + '━━━━━' + fg(_PX_M) + '·' + fg(_PX_A) + '━━━━━━' + RST
         return '  ' + _mascot(2) + ' ' + bar + ' ' * (width - 21)
     return fg('off') + '─' * max(0, width) + RST
 
@@ -106,6 +102,10 @@ def pad(s, n):
     return s + ' ' * (n - dw(s))
 
 
+def _eng_name(e):
+    return 'Agy' if e == 'agy' else (e or 'Claude')
+
+
 def build_rows(people, snap, reports, outside=0, disk_alert=''):
     """任务栏从上到下的每一行（不含底部的额度条）。"""
     sts = {p['id']: status.of(p, snap, reports.get(p['id'])) for p in people}
@@ -116,7 +116,7 @@ def build_rows(people, snap, reports, outside=0, disk_alert=''):
     rows = [
         {'kind': 'blank'},   # 12-16 老板：像素标志不要顶到边框上
         {'kind': 'head', 'text': 'SuperCompany', 'right': right, 'wait': wait_txt, 'stale': stale},
-        {'kind': 'logo', 'slot': 1, 'text': 'claude × agy', 'right': right, 'wait': wait_txt, 'stale': stale},
+        {'kind': 'logo', 'slot': 1, 'text': 'Claude × Agy', 'right': right, 'wait': wait_txt, 'stale': stale},
         {'kind': 'logo', 'slot': 2, 'text': '', 'right': right},
         {'kind': 'blank'},   # 12-16 老板：像素标志和下面的列表挨得太近
     ]
@@ -125,26 +125,32 @@ def build_rows(people, snap, reports, outside=0, disk_alert=''):
     quota = sum(1 for c, text in sts.values() if c == 'quota' and text != status.NET_LABEL)   # 连不上模型的换模型也没用，不算
     if quota:   # 12-04 老板要的：哪个模型额度用完了，左边一眼看得见
         rows.append({'kind': 'alert', 'text': '%d 个额度用完 · 去那页 /model 换模型' % quota})
-    dept = None
+    by_dept = {}
+    for p in people:
+        by_dept.setdefault(p.get('dept') or '', []).append(p)
+    dept, dept_eng = None, ''
     for p in people:
         d = p.get('dept') or ''
+        is_ext = d == '外包 Agent' or p.get('role') == 'helper'
         if d != dept:
             if dept is not None:
                 rows.append({'kind': 'blank'})
-            if d:
-                rows.append({'kind': 'dept', 'text': d})
-            dept = d
+            dept, dept_eng = d, ''
+            if d == '外包 Agent':
+                rows.append({'kind': 'ext_head', 'text': '外包 · 按次叫'})
+            elif d:
+                grp = by_dept[d]
+                dept_eng = _eng_name(next((x for x in grp if x.get('role') == 'leader'), grp[0]).get('engine'))
+                rows.append({'kind': 'dept', 'text': d, 'eng': dept_eng})
         cat, text = sts[p['id']]
-        name, engine = p['name'], p.get('engine', 'Claude')
-        if engine != 'Claude' and engine.lower()[:4] not in name.lower():
-            name += ' · ' + engine
-        rows.append({'kind': 'person', 'pid': p['id'], 'text': name, 'right': text,
-                     'cat': cat, 'indent': 2 if d else 0, 'role': p.get('role')})
-    rows += [{'kind': 'blank'}, {'kind': 'outside', 'pid': '_outside',
-                                  'cat': 'wait' if outside > 0 else 'text',
-                                  'text': '任务栏以外还有 %d 个在等你' % outside if outside > 0 else '全部会话'}]
-    home = next((p['id'] for p in people if p.get('role') == 'console'), None)
-    rows += [{'kind': 'blank'}, {'kind': 'jump', 'pid': home, 'text': '＋ 加人、改任务栏：跟总裁办公室说'}]
+        eng = _eng_name(p.get('engine'))
+        badge = '' if is_ext else (eng if (not d or eng != dept_eng) else '')
+        rows.append({'kind': 'person', 'pid': p['id'], 'text': _eng_name(p['name']) if is_ext else p['name'], 'right': text,
+                     'cat': cat, 'indent': 2 if (d or is_ext) else 0, 'role': p.get('role'),
+                     'eng': badge, 'ext_eng': eng if is_ext else ''})
+    if outside > 0:
+        rows += [{'kind': 'blank'}, {'kind': 'outside', 'pid': '_outside', 'cat': 'wait',
+                                     'text': '任务栏以外还有 %d 个在等你' % outside}]
     return rows
 
 
@@ -165,29 +171,48 @@ def render_line(row, width, me, is_cur, tick=0):   # is_cur 已不画箭头，�
         return ''
     if k in ('head', 'logo'):
         return _render_header(row, width)
+    if k == 'ext_head':
+        head = ' ┄┄ ' + row['text'] + ' '
+        return fg('dim') + pad(clip(head + '┄' * max(0, width - 1 - dw(head)), max(0, width - 1)), max(0, width)) + RST
     if k == 'dept':
-        return BOLD + fg('text') + pad(' ' + row['text'], width) + RST
+        eng = row.get('eng', '')
+        base = ' ' + row['text'] + (' · ' + eng if eng else '')
+        ic = ENGINE_ICONS.get(eng)
+        if ic and dw(base) + 2 <= width:
+            return BOLD + fg('text') + base + UNBOLD + ' ' + fg(ic[1]) + ic[0] + ' ' * (width - dw(base) - 2) + RST
+        return BOLD + fg('text') + pad(base, max(0, width)) + RST
     if k == 'alert':
         return ALERT + pad(' ' + row['text'], width) + RST
     if k == 'more':
         return fg('accent') + pad(' ' + row['text'], width) + RST
-    mark = '›' if k == 'person' and row['pid'] == me else ' '
-    if k in ('jump', 'outside'):
-        return fg('dim' if k == 'jump' else row.get('cat', 'wait')) + pad(mark + row['text'], width) + RST
-    left = mark + ' ' * row['indent']
+    if k == 'outside':
+        return fg(row.get('cat', 'wait')) + pad(' ' + row['text'], width) + RST
+    mine = row['pid'] == me
+    left = ('›' if mine else ' ') + ' ' * row['indent']
     right = clip(row['right'], max(0, width - dw(left) - 2 - 6))
     room = max(0, width - dw(left) - 2 - dw(right) - 2)
-    name = row['text'] if dw(row['text']) <= room else clip(row['text'], max(0, room - 1)) + '…'
-    name = clip(name, room)
-    gap = width - dw(left) - 2 - dw(name) - dw(right) - 1
-    mine = row['pid'] == me
-    dot = SPIN[tick % len(SPIN)] if row['cat'] == 'busy' else '●'
+    ext_eng = row.get('ext_eng', '')
+    eng = row.get('eng', '')
+    base = row['text'] + (' · ' + eng if eng else '')
+    eic = ENGINE_ICONS.get(ext_eng)
+    ic = ENGINE_ICONS.get(eng)
+    lead_icon, ew = (fg(eic[1]) + eic[0] + ' ', 2) if (eic and room >= 3) else ('', 0)
+    eroom = room - ew
+    if ic and dw(base) + 2 <= eroom:
+        name, icon_part, nw = base, ' ' + fg(ic[1]) + ic[0], ew + dw(base) + 2
+    elif dw(base) <= eroom:
+        name, icon_part, nw = base, '', ew + dw(base)
+    else:
+        name = clip(clip(base, max(0, eroom - 1)) + '…', eroom)
+        icon_part, nw = '', ew + dw(name)
+    gap = width - dw(left) - 2 - nw - dw(right) - 1
+    bullet = fg(row['cat']) + (SPIN[tick % len(SPIN)] if row['cat'] == 'busy' else '●') + ' '
     office = row.get('role') == 'console'
-    name_color = ('console' if office else 'dim' if row['cat'] == 'none'
+    name_color = ('dim' if ext_eng else 'console' if office else 'dim' if row['cat'] == 'none'
                   else 'lead' if row.get('role') == 'leader' else 'text')
-    line = ((SEL_BG if mine else '') + left + fg(row['cat']) + dot + ' '
+    line = ((SEL_BG if mine else '') + left + bullet + lead_icon
             + (BOLD if mine or office else '') + fg(name_color)
-            + name + UNBOLD + ' ' * gap + fg(row['cat']) + right + ' ' + RST)
+            + name + UNBOLD + icon_part + ' ' * gap + fg(row['cat']) + right + ' ' + RST)
     if row.get('role') == 'helper' and row['right'].startswith('帮') and dw(plain(line)) > width:
         return (SEL_BG if mine else '') + fg(row['cat']) + pad(row['right'], width) + RST
     return line
@@ -205,17 +230,20 @@ def _num(v):
 def read_limits():
     """{'five': (已用%, 重置时刻), 'week': (...), 'age': 文件多少秒没更新, 'mtime': 文件更新时刻}；文件没有或坏了就是 (None, None)。"""
     out = {'five': (None, None), 'week': (None, None), 'age': None, 'mtime': None}
+    doc, st = paths.cached_json(paths.usage_file(), with_stat=True)
+    if not isinstance(doc, dict):
+        return out
     try:
-        f = paths.usage_file()
-        mtime = f.stat().st_mtime
-        age = time.time() - mtime
-        rl = json.loads(f.read_text(encoding='utf-8')).get('rate_limits') or {}
-        for key, src in (('five', 'five_hour'), ('week', 'seven_day')):
-            out[key] = (_num((rl.get(src) or {}).get('used_percentage')), _num((rl.get(src) or {}).get('resets_at')))
-        out['age'], out['mtime'] = age, mtime
-    except (OSError, ValueError, AttributeError, RecursionError):
+        rl = doc.get('rate_limits') or {}
+        for k, src in (('five', 'five_hour'), ('week', 'seven_day')):
+            out[k] = (_num((rl.get(src) or {}).get('used_percentage')), _num((rl.get(src) or {}).get('resets_at')))
+        out.update(age=time.time() - st.st_mtime, mtime=st.st_mtime, mtime_ns=st.st_mtime_ns)
+    except AttributeError:
         pass
     return out
+
+
+LEFT_W = 6   # fmt_left 最长值（如 23h59m / 12d23h）与「已重置」均为 6 列，统一时长列宽
 
 
 def fmt_left(sec):
@@ -230,7 +258,7 @@ def _level(pct):
 
 def _tag_color(label):
     s = str(label).strip()
-    return 'five_tag' if s == '5h' else 'week_tag' if s in ('Week', 'Wk', 'W', 'Month') else 'dim'
+    return 'five_tag' if s == '5h' else 'week_tag' if s in ('Week', 'Wk', 'W', 'Month', 'Mo') else 'dim'
 
 
 def _pool_color(label, pct):
@@ -239,7 +267,7 @@ def _pool_color(label, pct):
     s = str(label).strip()
     if s == '5h':
         return 'five_ok' if pct < 60 else 'five_warn'
-    if s in ('Week', 'Wk', 'W', 'Month'):
+    if s in ('Week', 'Wk', 'W', 'Month', 'Mo'):
         return 'week_ok' if pct < 60 else 'week_warn'
     return _level(pct)
 
@@ -257,12 +285,12 @@ def bar_line(label, pct, resets_at, width, now):
     left = ''
     if resets_at:
         pct, left = (0, '已重置') if now > resets_at else (pct, fmt_left(resets_at - now))
-    tail = ' %3d%%' % round(pct) + (' ' + pad(left, 6) if width >= 28 else '')   # 尾巴定宽，两条才对齐
+    tail = ' %3d%%' % round(pct) + (' ' + pad(left, LEFT_W) if width >= 28 else '')   # 尾巴定宽，上下进度条对齐
     color = _pool_color(label, pct)
-    if width < 16:
-        lab = max(0, min(5, width - dw(tail) - 2))
+    if width < 14:
+        lab = max(0, width - dw(tail) - 2)
         return _segs([(tcol, ' ' + pad(label, lab)), (color, tail)], max(0, width))
-    n = max(4, width - 1 - dw(label) - 1 - dw(tail) - 1)
+    n = width - 1 - dw(label) - 1 - dw(tail) - 1
     fill = max(0, min(n, int(round(n * pct / 100.0))))
     used = 1 + dw(label) + 1 + n + dw(tail)
     return (' ' + fg(tcol) + label + ' ' + fg(color) + '█' * fill + fg('off') + '░' * (n - fill)
@@ -294,18 +322,20 @@ def _current_org(state):
         orgs = state.get('orgs')
         if isinstance(orgs, dict) and isinstance(orgs.get(state.get('uuid')), dict):
             info.update(orgs[state['uuid']])
-        info.update({key: state.get(key) for key in ('name', 'type') if isinstance(state.get(key), str)})
+        info.update({key: state.get(key) for key in ('name', 'type', 'tier') if isinstance(state.get(key), str)})
     return info
 
 
-def _org_title(state, limits, width):
-    switched = state.get('switched_at')
+def _org_title(state, limits, width, full=False):
+    switched = state.get('switched_at') if isinstance(state, dict) else None
     mtime = limits.get('mtime') if isinstance(limits, dict) else None
     pending = type(switched) in (int, float) and (type(mtime) not in (int, float) or mtime <= switched)
-    prefix, suffix = ' Claude · ', '（待刷新）' if pending else ''
+    has_uid = isinstance(state, dict) and isinstance(state.get('uuid'), str) and bool(state['uuid'])
+    raw = (org.label(_current_org(state), 99, _other_org(state)) if has_uid else '') or 'Claude'
+    prefix = ' ' if (full or raw.startswith('Claude')) else ' Claude · '
+    suffix = '（待刷新）' if pending else ''
     room = max(0, width - dw(prefix) - dw(suffix))
-    text = prefix + org.label(_current_org(state), room) + suffix
-    return _segs([('title', text)], width)
+    return _segs([('title', prefix + clip(raw, room) + suffix)], max(0, width))
 
 
 def _reset_text(at, fmt):
@@ -342,24 +372,25 @@ def other_org_line(state, width, now):
         return None
     tail = '：' + _other_summary(info, now)
     # 任务栏很窄：名字放不下就不写（只有两个组织，不写也知道是哪个），再放不下就连「重置」两个字也省
-    for text in (' 另一个 ' + org.label(info, 99) + tail, ' 另一个' + tail, ' 另一个' + tail[:-len(' 重置')] if tail.endswith(' 重置') else ''):
+    for text in (' 另一个 ' + org.label(info, 99, _current_org(state)) + tail, ' 另一个' + tail,
+                 ' 另一个' + tail[:-len(' 重置')] if tail.endswith(' 重置') else ''):
         if text and dw(text) <= width:
             break
     return _segs([('dim', text or ' 另一个' + tail)], width)
 
 
-def claude_lines(limits, width, now, notice='', org_state=None):
+def claude_lines(limits, width, now, notice='', org_state=None, full=False):
     state = org.cached() if org_state is None else org_state
     eff = org.effective_limits(limits, state, now)
     two = has_other_org(state)
     if notice:
-        first = fg('hot') + pad(' ' + notice, width)
-    elif two:
-        first = _org_title(state, limits, width)
+        first = fg('hot') + pad(' ' + notice, width) + (RST if full else '')
+    elif full or two:
+        first = _org_title(state, limits, width, full=full)
     else:
         first = ''
     rows = [first, bar_line('5h', *eff['five'], width, now), bar_line('Week', *eff['week'], width, now)]
-    if two:
+    if two and not full:
         rows.append(other_org_line(state, width, now))
     return rows
 
@@ -387,9 +418,10 @@ def _utc(text):
         return None
 
 
-def _pools(path, now, with_resets=False, key=None):
+def _pools_from_doc(doc, now, with_resets=False, key=None):
+    if not isinstance(doc, dict):
+        return None
     try:
-        doc = json.loads(path.read_text(encoding='utf-8'))
         usage, fetched = doc['usage'], _num(doc.get('fetched_at'))
         if key is not None:
             usage = usage[key]
@@ -401,7 +433,7 @@ def _pools(path, now, with_resets=False, key=None):
                 reset = _utc(p.get('reset'))
                 got[label] = 0 if reset is not None and reset < now else max(0, min(100, round(pct)))
                 resets[label] = reset
-    except (OSError, ValueError, KeyError, AttributeError, TypeError, RecursionError):
+    except (ValueError, KeyError, AttributeError, TypeError):
         return None
     # 5h 一行；再加 Week，没有周额度池才用 Month。缺的池不显示
     pools = [(k, got[k]) for k in ('5h', 'Week' if 'Week' in got else 'Month') if k in got]
@@ -413,20 +445,16 @@ def _pools(path, now, with_resets=False, key=None):
     return out
 
 
-def _stamp(at):
-    """缓存更新时刻写成 '11-18 18:23'（本机时区）；没有或者离谱就返回空串。"""
-    try:
-        return '' if at is None else time.strftime('%m-%d %H:%M', time.localtime(at))   # localtime(None) 是「现在」，不能放过去
-    except (TypeError, ValueError, OverflowError, OSError):
-        return ''
+def _pools(path, now, with_resets=False, key=None):
+    return _pools_from_doc(paths.cached_json(path), now, with_resets, key)
 
 
 def read_helper_limits(now=None, with_resets=False):
     """Grok 和 agy 的额度：grok 是单池结构；agy 是 None 或 {'gemini': ..., '3p': ..., 'at': ...}。
     只读本机文件、不抛异常。with_resets 给派活闸附上重置时刻，默认返回形状不变。"""
     now = time.time() if now is None else now
-    f = paths.agy_usage_file()
-    gem, tp = _pools(f, now, with_resets, 'gemini'), _pools(f, now, with_resets, '3p')
+    agy_doc = paths.cached_json(paths.agy_usage_file())
+    gem, tp = _pools_from_doc(agy_doc, now, with_resets, 'gemini'), _pools_from_doc(agy_doc, now, with_resets, '3p')
     agy_lim = {'gemini': gem, '3p': tp, 'at': (gem or tp)['at']} if (gem or tp) else None
     return {'grok': _pools(paths.grok_usage_file(), now, with_resets), 'agy': agy_lim}
 
@@ -439,26 +467,6 @@ def _segs(parts, width):
         left -= dw(text)
         out += (BOLD if color == 'title' else '') + fg('text' if color == 'title' else color) + text + UNBOLD
     return out + ' ' * left + RST
-
-
-def _half(title, data, width, note=''):
-    """一家的三行：标题、5h 行、第二行，各自正好 width 列。note 是标题后面的灰字，放不下就整个不写。"""
-    fits = note and 1 + dw(title) + 1 + dw(note) <= width
-    rows = [_segs([('title', ' ' + title)] + ([('dim', ' ' + note)] if fits else []), width)]
-    if not data:
-        return rows + [_segs([('off', ' 暂无数据')], width), _segs([], width)]
-    # 一行三样东西，窄了按「百分比 > 标签 > 小进度条」取舍：先压小进度条（可以是 0 格，连前面的空格一起省），再裁标签
-    room = max(0, width - 5)                 # 5 列留给百分比 ' %3d%%'
-    lab = min(5, max(0, room - 1))           # 标签列宽，前面还有 1 列边距
-    n = room - 1 - lab - 1                   # 小进度条格数，<1 就不画
-    for label, pct in data['pools']:
-        color = _pool_color(label, pct)
-        parts = [(_tag_color(label), ' ' + pad(label, lab + (n == 0)))]   # 恰好 0 格时标签多占一列，百分比仍贴右
-        if n >= 1:
-            fill = int(round(n * pct / 100.0))
-            parts += [('dim', ' '), (color, '█' * fill), ('off', '░' * (n - fill))]
-        rows.append(_segs(parts + [(color, ' %3d%%' % pct)], width))
-    return rows + [_segs([], width)] * (3 - len(rows))
 
 
 def _agy_row(tag, short, bucket, width):
@@ -482,20 +490,38 @@ def _agy_row(tag, short, bucket, width):
     return _segs(parts, width)
 
 
-def _agy_half(data, width, note=''):
-    """agy 右半块三行：标题、Gem 行（5h + Wk/W）、3P 行（5h + Wk/W），各自正好 width 列。"""
-    fits = note and 1 + dw('agy') + 1 + dw(note) <= width
-    rows = [_segs([('title', ' agy')] + ([('dim', ' ' + note)] if fits else []), width)]
-    if not data:
-        return rows + [_segs([('off', ' 暂无数据')], width), _segs([], width)]
-    return rows + [_agy_row('Gem', 'G', data.get('gemini'), width), _agy_row('3P ', '3', data.get('3p'), width)]
-
-
 _BUCKET_LABELS = {'gemini': 'Gemini', '3p': '3P'}
+_NAMED_BARS = {'3P': ('148;226;213', '166;227;161'), 'Agy 3P': ('148;226;213', '166;227;161'),
+               'Gemini': ('148;226;213', '166;227;161'), 'Agy Gem': ('153;209;219', '116;199;236'),
+               'Grok': ('180;190;254', '137;180;250')}
+_CLAUDE_BARS = (('249;226;175', '250;179;135'), ('245;194;231', '243;139;168'), ('245;224;220', '235;160;172'))
+
+
+def _acct_bars(name, used):
+    if name in _NAMED_BARS:
+        return _NAMED_BARS[name]
+    pref = _CLAUDE_BARS[1] if '个人' in name else _CLAUDE_BARS[0] if '团队' in name else None
+    pal = pref if (pref and pref not in used) else next((p for p in _CLAUDE_BARS if p not in used), _CLAUDE_BARS[-1])
+    used.add(pal)
+    return pal
+
+
+def _agy_bucket_acct(name, bdata):
+    bdata = bdata if isinstance(bdata, dict) else {}
+    pools, resets = dict(bdata.get('pools') or ()), bdata.get('resets') or {}
+    return (name, (pools.get('5h'), resets.get('5h')), (pools.get('Week'), resets.get('Week')))
+
+
+def _grok_acct(grok):
+    pools = dict(grok['pools']) if isinstance(grok, dict) else {}
+    resets = (grok.get('resets') or {}) if isinstance(grok, dict) else {}
+    wk = 'Month' if 'Month' in pools and 'Week' not in pools else 'Week'
+    return ('Grok', (pools['5h'], resets.get('5h')) if '5h' in pools else None,
+            (pools.get(wk), resets.get(wk), 'Mo' if wk == 'Month' else 'Wk'))
 
 
 def agy_lines(limits_agy, width, now, notice='', extra=False):
-    """Agy 模式下分界线上方的额度区：标题或提示 + 当前桶 5h/Week 两条进度条（extra=True 时第四行显示另一桶摘要）。"""
+    """Agy 模式下分界线上方的额度区：标题或提示 + 当前桶 5h/Week 两条宽进度条（extra=True 时再加另一桶两行进度条）。"""
     from . import agy
     width = max(0, width)
     try:
@@ -506,71 +532,69 @@ def agy_lines(limits_agy, width, now, notice='', extra=False):
         first = fg('hot') + pad(' ' + notice, width) + RST
     else:
         bname = _BUCKET_LABELS.get(cur)
-        first = _segs([('title', ' agy · ' + bname if bname else ' agy')], width)
+        first = _segs([('title', ' Agy · ' + bname if bname else ' Agy')], width)
     bdata = limits_agy.get(cur) if (cur and isinstance(limits_agy, dict)) else None
     pools = dict(bdata.get('pools') or ()) if isinstance(bdata, dict) else {}
     resets = (bdata.get('resets') or {}) if isinstance(bdata, dict) else {}
-    rows = [
-        first,
-        bar_line('5h', pools.get('5h'), resets.get('5h'), width, now),
-        bar_line('Week', pools.get('Week'), resets.get('Week'), width, now),
-    ]
-    if extra:
-        if cur == 'gemini':
-            rows.append(_agy_row('3P ', '3', limits_agy.get('3p') if isinstance(limits_agy, dict) else None, width))
-        elif cur == '3p':
-            rows.append(_agy_row('Gem', 'G', limits_agy.get('gemini') if isinstance(limits_agy, dict) else None, width))
-        else:
-            rows.append(_segs([('off', ' 暂无数据')], width))
+    rows = [first, bar_line('5h', pools.get('5h'), resets.get('5h'), width, now),
+            bar_line('Week', pools.get('Week'), resets.get('Week'), width, now)]
+    if extra == 'compact':
+        rows.append(_agy_row('3P ', '3', limits_agy.get('3p') if isinstance(limits_agy, dict) else None, width) if cur == 'gemini'
+                    else _agy_row('Gem', 'G', limits_agy.get('gemini') if isinstance(limits_agy, dict) else None, width) if cur == '3p'
+                    else _segs([('off', ' 暂无数据')], width))
+    elif extra:
+        okey = 'gemini' if cur == '3p' else '3p'
+        rows += account_lines([_agy_bucket_acct(_BUCKET_LABELS[okey], limits_agy.get(okey) if isinstance(limits_agy, dict) else None)], width, now)
     return rows
 
 
-def _pct_reset(pct_raw, rst_raw, now):
-    """(百分比, 重置文字)：过了重置时刻归 0% 写「已重置」；不到一天写剩余时长，否则写 MM-DD。百分比读不出返回 (None, '')。"""
-    pct = _pct(pct_raw)
-    rst = _num(rst_raw)
+def _pct_left(pair, now):
+    if not isinstance(pair, (list, tuple)) or len(pair) < 2:
+        return None, ''
+    pct, rst = _pct(pair[0]), _num(pair[1])
     if pct is None or rst is None:
         return pct, ''
-    if now > rst:
-        return 0, '已重置'
-    return pct, fmt_left(rst - now) if rst - now < 86400 else _reset_text(rst, '%m-%d')
+    return (0, '已重置') if now > rst else (pct, fmt_left(rst - now))
 
 
 def account_lines(accounts, width, now):
-    """分界线下方一个号一行：「名字 5h 百分比 [重置] Wk 百分比 [重置]」，几行的列对齐，每行正好 width 列、最后一列留空。
-    accounts 是 [(名字, (5h 百分比, 重置时刻) 或 None, (周百分比, 重置时刻[, 标签]) 或 None)]。
-    放不下先省 5h 的重置，再省周的重置（老板要看几号重置），名字最后裁。"""
+    """每个池子一条进度条，名字只写在该号第一行，后面几行名字列留空对齐，时长定宽 LEFT_W 与宽进度条右对齐。"""
     width = max(0, width)
-    cells = []
-    for name, five, week in accounts:
-        p5, r5 = _pct_reset(five[0], five[1], now) if five else (None, '')
-        pw, rw = _pct_reset(week[0], week[1], now) if week else (None, '')
-        cells.append((name, p5, r5, pw, rw, week[2] if week and len(week) > 2 else 'Wk'))
-    nw = max(dw(c[0]) for c in cells)
-    r5w = max(dw(c[2]) for c in cells)
-    rww = max(dw(c[4]) for c in cells)
-    room = width - 1
-    for show5, showw in ((True, True), (False, True), (False, False)):
-        fixed = 1 + 7 + (1 + r5w if show5 and r5w else 0) + 7 + (1 + rww if showw and rww else 0)
-        if room - fixed >= min(nw, 8):
-            break
-    name_w = max(0, min(nw, room - fixed))
+    if not accounts:
+        return []
+    used, entries, names = set(), [], []
+    for raw_name, five, week in accounts:
+        name = str(raw_name)
+        names.append(name)
+        c5, cw_ = _acct_bars(name, used)
+        wtag = week[2] if isinstance(week, (list, tuple)) and len(week) > 2 else 'Wk'
+        pools = ([('5h', *_pct_left(five, now), c5)] if five is not None else []) + (
+                [(wtag, *_pct_left(week, now), cw_)] if week is not None else [])
+        for idx, (tag, pct, rst, bcol) in enumerate(pools or [('', None, '', c5)]):
+            entries.append((name if idx == 0 else '', tag, pct, rst, bcol))
+    nw = max(dw(n) for n in names)
+    room = max(0, width - 1)
+    show_rst = width >= 28
+    r_part = (1 + LEFT_W) if show_rst else 0
+    bar_res = 4 if room >= 13 + r_part else (2 if room >= 11 + r_part else 0)
+    name_w = max(0, min(nw, room - 9 - r_part - bar_res))
+    bar_room = room - (1 + name_w + 3 + 5 + r_part)
+    n = bar_room - 1 if bar_room >= 2 else 0
     out = []
-    for name, p5, r5, pw, rw, wtag in cells:
-        if dw(name) > name_w:
-            name = name.replace(' Max×', '×')   # 窄了先省「Max」，倍数留着才分得清是哪个号
-        parts = [('text', ' ' + pad(name, name_w))]
-        if p5 is None and pw is None:
+    for disp_name, tag, pct, rst, bcol in entries:
+        parts = [('text', ' ' + pad(disp_name, name_w))]
+        if not tag:
             parts.append(('off', ' 暂无数据'))
+        elif pct is None:
+            parts += [(_tag_color(tag), ' ' + pad(tag, 2)), ('off', ' 暂无数据')]
         else:
-            for tag, pct, rst, show, rwid in (('5h', p5, r5, show5, r5w), (wtag, pw, rw, showw, rww)):
-                seg = 7 + (1 + rwid if show and rwid else 0)
-                if pct is None:
-                    parts.append(('dim', ' ' * seg))
-                    continue
-                parts += [('five_tag' if tag == '5h' else 'week_tag', ' ' + tag), (_pool_color(tag, pct), '%3d%%' % pct)]
-                if show and rwid:
-                    parts.append(('dim', ' ' + pad(rst, rwid)))
+            parts.append((_tag_color(tag), ' ' + pad(tag, 2)))
+            if n >= 1:
+                fill = max(0, min(n, int(round(n * pct / 100.0))))
+                parts += [('dim', ' '), (bcol, '█' * fill), ('off', '░' * (n - fill))]
+            parts.append((_pool_color(tag, pct), ' %3d%%' % pct))
+            if show_rst:
+                parts.append(('dim', ' ' + pad(rst, LEFT_W)))
         out.append(_segs(parts, room) + (' ' if width else ''))
     return out
 
@@ -581,28 +605,33 @@ def _rule(width):
     return fg('off') + ' ' + '─' * (width - 2) + ' ' + RST
 
 
+def switch_tip_line(width):
+    return ITALIC + fg('dim') + pad(' 按 T 全员切换 Claude ⇄ Agy', max(0, width)) + RST
+
+
 def agy_lower_lines(limits, state, grok, width, now):
-    """Agy 模式下分界线和它下方：当前 Claude 号、另一个 Claude 号（有的话）、Grok，各一行。"""
+    """Agy 模式下分界线和它下方：每个 Claude 号两行进度条、Grok 一或两行进度条。"""
     eff = org.effective_limits(limits, state, now)
-    cur = org.label(_current_org(state), 99) if isinstance(state, dict) and isinstance(state.get('uuid'), str) else ''
-    accts = [(cur or 'Claude', eff['five'], eff['week'])]
     other = _other_org(state)
+    cur_info = _current_org(state)
+    cur = org.label(cur_info, 99, other) if isinstance(state, dict) and isinstance(state.get('uuid'), str) else ''
+    accts = [(cur or 'Claude', eff['five'], eff['week'])]
     if other is not None:
-        accts.append((org.label(other, 99) or '另一个', org._pair(other.get('five')), org._pair(other.get('week'))))
-    pools = dict(grok['pools']) if isinstance(grok, dict) else {}
-    resets = (grok.get('resets') or {}) if isinstance(grok, dict) else {}
-    wk = 'Week' if 'Week' in pools else 'Month' if 'Month' in pools else None
-    accts.append(('Grok', (pools['5h'], resets.get('5h')) if '5h' in pools else None,
-                  (pools[wk], resets.get(wk), 'Wk' if wk == 'Week' else 'Mo') if wk else None))
+        accts.append((org.label(other, 99, cur_info) or 'Claude', org._pair(other.get('five')), org._pair(other.get('week'))))
+    accts.append(_grok_acct(grok))
     return [_rule(width)] + account_lines(accts, width, now)
 
 
-def helper_lines(limits, width, now):
-    """左下角下半块的 4 行：横线、标题、两行内容；左半 Grok、右半 agy。now 目前用不上，重置已在读的时候处理了。"""
-    lw = width // 2
-    grok, agy_lim = limits.get('grok'), limits.get('agy')
-    left = _half('Grok', grok, lw, _stamp(grok['at']) if grok else '')
-    # 最后一列留空格：写满最后一列再「清到行尾」，有的终端会把最后一个字擦掉；也和 Claude 两条右边留白对齐
-    # 老板 11-19：不标「旧」，直接写缓存是什么时候更新的
-    right = _agy_half(agy_lim, max(0, width - lw - 1), _stamp(agy_lim['at']) if agy_lim else '')
-    return [_rule(width)] + [a + b + ' ' for a, b in zip(left, right)]
+def claude_lower_lines(state, h_lim, width, now):
+    """Claude 模式下分界线和它下方：另一个 Claude 号（若有）、Agy Gem、Agy 3P、Grok。"""
+    accts = []
+    other = _other_org(state)
+    if other is not None:
+        accts.append((org.label(other, 99, _current_org(state)) or 'Claude',
+                      org._pair(other.get('five')), org._pair(other.get('week'))))
+    agy_lim = h_lim.get('agy') if isinstance(h_lim, dict) else None
+    agy_lim = agy_lim if isinstance(agy_lim, dict) else {}
+    accts += [_agy_bucket_acct('Agy Gem', agy_lim.get('gemini')),
+              _agy_bucket_acct('Agy 3P', agy_lim.get('3p')),
+              _grok_acct(h_lim.get('grok') if isinstance(h_lim, dict) else None)]
+    return [_rule(width)] + account_lines(accts, width, now)

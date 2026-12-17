@@ -46,6 +46,17 @@ def _sync_file(fd):
         os.fsync(fd)
 
 
+def _sync_dir(path) -> None:
+    try:
+        dir_fd = os.open(str(path), os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    except OSError:
+        pass   # replace 已成功；目录同步失败不能让调用方误以为没写上而重复执行修改
+
+
 def _atomic_write(path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + '.')
@@ -55,14 +66,7 @@ def _atomic_write(path, text: str) -> None:
             f.flush()
             _sync_file(f.fileno())
         os.replace(tmp, str(path))
-        try:
-            dir_fd = os.open(str(path.parent), os.O_RDONLY)
-            try:
-                os.fsync(dir_fd)
-            finally:
-                os.close(dir_fd)
-        except OSError:
-            pass   # replace 已成功；目录同步失败不能让调用方误以为没写上而重复执行修改
+        _sync_dir(path.parent)
     except BaseException:
         if os.path.exists(tmp):
             os.unlink(tmp)
@@ -85,7 +89,7 @@ def validate(doc) -> None:
     for p in doc['people']:
         if not isinstance(p, dict):
             raise RosterError('花名册：人员条目格式不对')
-        bad = [k for k in ('id', 'name', 'dept', 'role', 'engine') if k in p and not isinstance(p[k], str)]
+        bad = [k for k in ('id', 'name', 'dept', 'role', 'engine', 'engine_pin') if k in p and not isinstance(p[k], str)]
         if bad:
             raise RosterError('花名册：%s 的 %s 要写成文字' % (p['id'] if isinstance(p.get('id'), str) else '有人', '、'.join(bad)))
         pid, dept, name = p.get('id'), p.get('dept', ''), p.get('name')
@@ -109,6 +113,8 @@ def validate(doc) -> None:
             sids.add(p['sid'])
         if p['role'] == 'helper' and p.get('engine') == 'Claude':
             raise RosterError('花名册：外包 Agent 不能是 Claude：%s' % pid)
+        if 'engine_pin' in p and p['engine_pin'] not in STAFF_ENGINES:
+            raise RosterError('花名册：%s 的 engine_pin 只认 Claude 或 Agy：%r' % (pid, p['engine_pin']))
         if 'old_sids' in p and (not isinstance(p['old_sids'], list) or any(not isinstance(x, str) for x in p['old_sids'])):
             raise RosterError('花名册：%s 的 old_sids 要是字符串列表' % pid)
         if 'expect_at' in p and (type(p['expect_at']) not in (int, float) or not math.isfinite(p['expect_at'])):
@@ -124,6 +130,8 @@ def validate(doc) -> None:
             raise RosterError('花名册：%s 的 old_sids 要是字符串列表' % a['id'])
         if 'expect_at' in a and (type(a['expect_at']) not in (int, float) or not math.isfinite(a['expect_at'])):
             raise RosterError('花名册：%s 的 expect_at 要是数字' % a['id'])
+        if 'engine_pin' in a and a['engine_pin'] not in STAFF_ENGINES:
+            raise RosterError('花名册：%s 的 engine_pin 只认 Claude 或 Agy：%r' % (a['id'], a['engine_pin']))
         ids.add(a['id'])
 
 
@@ -202,9 +210,11 @@ def title(p) -> str:
 
 
 def target_engine(doc, person) -> str:
-    """这个人现在该用哪家：外包不归它管；所在部门有 engine 听部门的，否则听顶层 engine，都没有就是 Claude。"""
+    """这个人现在该用哪家：外包不归它管；本人有 engine_pin 听本人的；所在部门有 engine 听部门的，否则听顶层 engine，都没有就是 Claude。"""
     if person.get('role') == 'helper':
         return person.get('engine', '')
+    if person.get('engine_pin') in STAFF_ENGINES:   # 单人钉死（如总裁办公室先留 Claude），接替不动它，删掉这个字段才跟回部门/顶层
+        return person['engine_pin']
     dept = person.get('dept') or ''
     if dept:
         d = next((x for x in doc.get('depts', ()) if isinstance(x, dict) and x.get('name') == dept), None)
@@ -265,9 +275,10 @@ def set_session(doc, pid, session, sid) -> None:
 
 
 def uses_agy(doc) -> bool:
-    """顶层、任一部门或任一非外包人员用着 Agy。"""
+    """顶层、任一部门或任一非外包人员用着（或钉在）Agy。"""
     return (doc.get('engine') == 'Agy' or any(isinstance(d, dict) and d.get('engine') == 'Agy' for d in doc.get('depts', ()))
-            or any(p.get('role') != 'helper' and p.get('engine') == 'Agy' for p in doc.get('people', ())))
+            or any(p.get('role') != 'helper' and (p.get('engine') == 'Agy' or p.get('engine_pin') == 'Agy')
+                   for p in doc.get('people', ())))
 
 
 def set_agy_sid(doc, pid, sid: Optional[str]) -> None:

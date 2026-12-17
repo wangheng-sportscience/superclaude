@@ -1,4 +1,5 @@
 """待拍板事项：本机文件是根，拍板页负责收集老板本人的回话。"""
+import copy
 import datetime
 import json
 import mimetypes
@@ -87,9 +88,7 @@ def _http(method, path, body=None, headers=None):
 
 
 def _request(method, path, body=None, headers=None):
-    status, payload = _http(method, path, body, headers)
-    if not 200 <= status < 300:
-        raise Unreachable('拍板页返回错误（HTTP %d）' % status)
+    _, payload = _http(method, path, body, headers)
     if not payload:
         return {}
     try:
@@ -100,17 +99,6 @@ def _request(method, path, body=None, headers=None):
 
 def _json_text(item):
     return json.dumps(item, ensure_ascii=False, indent=2) + '\n'
-
-
-def _sync_dir(path):
-    try:
-        fd = os.open(str(path), os.O_RDONLY)
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-    except OSError:
-        pass
 
 
 def _atomic_create(path, text):
@@ -124,7 +112,7 @@ def _atomic_create(path, text):
             roster._sync_file(f.fileno())
         os.link(tmp, str(path))
         os.unlink(tmp)
-        _sync_dir(path.parent)
+        roster._sync_dir(path.parent)
     except BaseException:
         if os.path.exists(tmp):
             os.unlink(tmp)
@@ -143,13 +131,10 @@ def _item_path(item_id):
 
 
 def _read(path):
-    try:
-        item = json.loads(Path(path).read_text(encoding='utf-8'))
-        if not isinstance(item, dict):
-            raise ValueError
-        return item
-    except (OSError, ValueError):
-        raise InputError('本机事项读不了：%s' % path) from None
+    item = paths.cached_json(Path(path), lambda d: d if isinstance(d, dict) else None)
+    if item is None:
+        raise InputError('本机事项读不了：%s' % path)
+    return copy.deepcopy(item)
 
 
 def _items(pid=None):
@@ -371,9 +356,11 @@ def _try_push(item, path):
         pass   # 只是这一件有毛病（附件没了、内容太大）：留着 pushed=False，`answers` 的汇总会报数，不拦别的事
 
 
-def sync():
+def sync(pairs=None):
     """本机没推上去的补推，再把他的新回话取回来。连不上抛 Unreachable；单独一件推不上去不拦别的。"""
-    for item, path in _items():
+    if pairs is None:
+        pairs = _items()
+    for item, path in pairs:
         if not item.get('pushed'):
             try:
                 _try_push(item, path)
@@ -387,7 +374,7 @@ def sync():
     for row in rows:
         if isinstance(row, dict) and isinstance(row.get('id'), str):
             online[row['id']] = row
-    for item, path in _items():
+    for item, path in pairs:
         answer = (online.get(item['id']) or {}).get('answer')
         if not isinstance(answer, dict):
             continue
@@ -406,6 +393,10 @@ def sync():
             item['state'] = 'answered'
         _write(path, item)
         _try_push(item, path)
+    return pairs
+
+
+_SYNC_FN = sync
 
 
 def _ts(answer):
@@ -436,16 +427,20 @@ def deliver(now=None):
     """任务栏每分钟那一轮调：取回他的新回话；谁有「回了没送达」的事、会话又空着，就带着回话原文把它叫起来（先停后叫），成了标已送达。
     返回 [(人, 一句话)…] 给日志。在忙的、卡在额度上的、历史超过换班线的不动：忙完这里再送，卡住的由续接叫起来后自己 `answers` 取。
     # ponytail: 不看他是不是正在那位 leader 的页上打字（和续接一样），碰上了丢的是没发出去的那句话；要防就看那个终端最近的输入时间。"""
-    from . import call, card, resume   # 放这里：这几个很重，上报和取回话用不着
+    from . import agyrun, call, card, mail, resume   # 放这里：这几个很重，上报和取回话用不着
     now = time.time() if now is None else now
-    if not _wants_sync(local_items(), now):
+    agyrun.flush_pending_decision_marks()
+    pairs = _items()
+    if not _wants_sync([item for item, _ in pairs], now):
         return []   # 没有在等的事：不连网
     try:
-        sync()
+        synced = sync(pairs) if sync is _SYNC_FN else sync()
     except (Unreachable, NoKey):
         return []
+    if isinstance(synced, list):
+        pairs = synced
     todo = {}
-    for item, path in _items():
+    for item, path in pairs:
         if item.get('state') == 'answered' and not item.get('delivered') and item.get('answer') and item.get('tries', 0) < MAX_TRIES:
             todo.setdefault(item.get('pid'), []).append((item, path))
     out = []
@@ -458,6 +453,18 @@ def deliver(now=None):
             continue
         if person.get('engine') == 'Agy' or roster.target_engine(doc, person) == 'Agy':
             continue
+        if paths.mail_dir(pid).is_dir():
+            done_refs = mail._active_decision_refs(pid, now=now, done_only=True)
+            already = [(item, p) for item, p in pairs if _ts(item['answer']) <= done_refs.get(item['id'], float('-inf'))]
+            if already:
+                agyrun.mark_decision_refs([i['id'] for i, _ in already], delivered=True,
+                                          ref_ts={i['id']: _ts(i['answer']) for i, _ in already})
+                pairs = [(item, p) for item, p in pairs if _ts(item['answer']) > done_refs.get(item['id'], float('-inf'))]
+            if pairs:
+                in_flight = mail._active_decision_refs(pid, now=now, pending_only=True)
+                pairs = [(item, p) for item, p in pairs if _ts(item['answer']) > in_flight.get(item['id'], float('-inf'))]
+            if not pairs:
+                continue
         if not person.get('sid') or resume.limit_event(person['sid']):
             continue
         if (call.history_tokens(person) or 0) > card.HANDOFF_AT:
@@ -530,9 +537,10 @@ def _answers(args, now=None):
     again = args[1:] == ['--again']
     if len(args) > 1 and not again:
         raise InputError('用法：superclaude answers [编号] [--again]')
-    sync()
+    synced = sync()
     if not args:
-        items = [item for item, _ in _items()]
+        pairs = synced if isinstance(synced, list) else _items()
+        items = [item for item, _ in pairs]
         open_count = sum(item.get('state') == 'open' for item in items)
         pending_count = sum(item.get('state') == 'answered' and not item.get('delivered') for item in items)
         stuck = sum(not item.get('pushed') for item in items)
@@ -560,13 +568,19 @@ def _answers(args, now=None):
         return
     print('%s %d 件：%s（只看到一部分就跑 superclaude answers %s --again 重看）' % ('24 小时内的回话' if again else '新回话', len(pending), ids(pending), pid))
     print('\n\n'.join('\n'.join(_answer_lines(item)) for item in pending))
+    to_push = []
     for item in pending:
         if item.get('delivered'):
             continue   # --again 重看的：早就送达过，不重写、不重推
         path = _item_path(item['id'])
         item['delivered'], item['pushed'] = True, False
         _write(path, item)
-        _push(item, path)
+        to_push.append((item, path))
+    for item, path in to_push:
+        try:
+            _push(item, path)
+        except (Unreachable, NoKey, InputError):
+            pass   # 本机已经记了送达；网页上的「已收到」下一轮同步补上
 
 
 def _open(link):

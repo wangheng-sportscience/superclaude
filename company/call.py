@@ -2,7 +2,6 @@
 import errno
 import fcntl
 import hashlib
-import os
 import re
 import time
 from contextlib import contextmanager
@@ -19,7 +18,7 @@ def wan(n) -> str:
     return '%d 万' % (n // 10000) if n >= 10000 else '不到 1 万'
 
 
-def brief(task, target, caller, back, report_path, post_path) -> str:
+def brief(task, target, caller, report_path, post_path) -> str:
     """派给员工的完整任务：任务本身 + 公司的规矩。没有 caller 时去掉第 3 条。"""
     lines = [task, '', RULES,
              '这件事是「%s」派给你的，你的岗位是「%s」。' % (roster.title(caller) if caller else '老板', roster.title(target)),
@@ -90,7 +89,7 @@ def decide(spec, caller, doc, snap, ctx_of, wake=False, target=None) -> dict:
         return dict(plan, how='new')
     s = snap['by_sid'].get(p['sid'])
     if s and s.get('alive'):
-        return dict(plan, how='online', session=s.get('name') or p.get('session'), state=status.of(p, snap, posts.latest_report(p['id']))[1])
+        return dict(plan, how='online', session=s.get('name') or p.get('session'), state=status.of(p, snap, posts.latest_report(p['id'], with_body=False))[1])
     # 对话记录被清理了（30 天不活动）或者从没留下、也不在后台会话列表里：当作没有会话，新开
     if not status.session_exists(p['sid'], snap):
         return dict(plan, how='new', lost=True)
@@ -126,46 +125,8 @@ def _record(doc, pid, report, sent, session=None, sid=None):
     if not p:
         raise roster.RosterError('花名册：没有这个编号：%s' % pid)
     p['expect_report'], p['expect_at'] = str(report), sent
-    p.pop('hand_report', None); p.pop('hand_at', None)   # 这回是系统亲自派出的：之前那单「要 leader 亲手送」不用再核
     if session is not None:   # None 是叫醒：还是原来那个会话
         _repoint(doc, pid, session, sid)
-
-
-HAND_CHECK = (10 * 60, 24 * 3600)   # 「要 leader 亲手送」的单子：派出 10 分钟后开始核，超过一天不再提
-
-
-def undelivered(doc, now=None) -> list:
-    """退出码 3 之后该由 leader 用跨会话消息送去的活，对方没收到的：[(人, 过了几分钟)]。
-    收到 = 对方对话记录尾部出现了这次的汇报路径（规矩那段里带着），或者汇报已经写出来了。"""
-    now = time.time() if now is None else now
-    out = []
-    for p in doc.get('people', []):
-        report, at = p.get('hand_report'), p.get('hand_at')
-        if not report or not isinstance(at, (int, float)) or not HAND_CHECK[0] <= now - at <= HAND_CHECK[1]:
-            continue
-        if os.path.exists(report):
-            continue
-        path = p.get('sid') and status._transcript(p['sid'])
-        key = os.path.join(os.path.basename(os.path.dirname(report)), os.path.basename(report)).encode()
-        if path and _mentions(path, key):
-            continue
-        out.append((p, int((now - at) // 60)))
-    return out
-
-
-def _mentions(path, key, chunk=1 << 20):
-    """整份对话记录分块从头扫：UI 设计那份 547 MB，送到的那条十几分钟后就不在尾部了。只占一块的内存。"""
-    # ponytail: 每次巡查都整份重读，几百 MB 一秒左右；单子多了再按 hand_at 记下读到的位置
-    try:
-        with open(path, 'rb') as f:
-            prev = b''
-            for block in iter(lambda: f.read(chunk), b''):
-                if key in prev + block:
-                    return True
-                prev = block[-len(key):]
-    except OSError:
-        pass
-    return False
 
 
 def _repoint(doc, pid, session, sid):
@@ -397,30 +358,9 @@ def restart_idle(person, prompt=None) -> tuple:
                 return 'skip', '查不到有没有人接着'
             if att:
                 return 'skip', '有人接着'
-            ext.stop(job)
-            deadline = time.monotonic() + resume.STOP_WAIT
-            while True:
-                try:
-                    agent_now = resume._agent(ext.agents(), sid, job)
-                except ext.ExtError:
-                    agent_now = {'pid': pid}
-                if not agent_now or not agent_now.get('pid'):
-                    break
-                if time.monotonic() >= deadline:
-                    return 'fail', 'stop 后会话的 pid 一直没清掉'
-                time.sleep(resume.POLL)
-            deadline = time.monotonic() + resume.PID_WAIT
-            while True:
-                try:
-                    os.kill(pid, 0)
-                except ProcessLookupError:
-                    break
-                except PermissionError:
-                    pass
-                if time.monotonic() >= deadline:
-                    return 'fail', '原进程 %s 一直没退出' % pid
-                time.sleep(resume.POLL)
-            time.sleep(resume.SETTLE)
+            err = resume.stop_background(job, sid, pid)
+            if err:
+                return 'fail', err
         ext.bg_wake(sid, prompt)
     except ext.CopyStarted as e:
         new_sid = _find_sid(e.job)
@@ -467,7 +407,11 @@ def _call(spec, task, model=None, wake=False, target=None) -> tuple:
             if st_align in ('skip', 'fail'):
                 return 1, '「%s」暂无法对齐到目标引擎：%s' % (roster.title(p_pre), why_align)
             just_aligned = st_align == 'aligned'
+            if just_aligned:
+                snap = status.snapshot(max_age=0)
+                moved.adopt(roster.load(), snap)
             doc = roster.load()
+            caller = roster.by_sid(doc, me) if me else None
     p_existing = roster.find(doc, target[0].strip(), target[1].strip()) if target is not None else None
     if p_existing and p_existing.get('role') != 'helper' and p_existing.get('engine') == 'Agy':
         if caller and p_existing['id'] == caller['id']:
@@ -477,16 +421,22 @@ def _call(spec, task, model=None, wake=False, target=None) -> tuple:
         from . import mail
         post = posts.ensure_post(p_existing)
         report = posts.new_report_path(p_existing['id'])
-        text = brief(task, p_existing, caller, None, report, post)
+        text = brief(task, p_existing, caller, report, post)
         who = roster.title(caller) if caller else '老板'
         # 单独一封，不合进交接信：人又切回 Claude 时清残信只删 agy 专用的交接信，真活留着
         mail.enqueue(p_existing['id'], text, sender=who, sender_id=caller['id'] if caller else None)
         sent = time.time()
-        roster.update(lambda d: _record(d, p_existing['id'], report, sent))
+        msg = '已投进「%s」的 agy 信箱。\n汇报写在 %s 。' % (roster.title(p_existing), report)
+        try:
+            roster.update(lambda d: _record(d, p_existing['id'], report, sent))
+        except (roster.RosterError, OSError, AttributeError) as e:
+            msg += '\n注意：信已投进信箱，但花名册没记上（%s）。别再叫一次。' % e
         mail.maybe_start()
-        return 0, '已投进「%s」的 agy 信箱。\n汇报写在 %s 。' % (roster.title(p_existing), report)
+        return 0, msg
     plan = decide(spec, caller, doc, snap, status.context_tokens, wake, target)
     how, p = plan['how'], plan.get('person')
+    if just_aligned and p_existing and (how in ('new', 'fresh') or (how == 'error' and not p_existing.get('sid'))):
+        how, p = 'online', p_existing
     if how == 'error':
         return 1, plan['msg']
     if how == 'refuse':
@@ -505,7 +455,7 @@ def _call(spec, task, model=None, wake=False, target=None) -> tuple:
     if added:  # 没有这个人：先加进花名册才有编号；后面外部命令失败要删掉
         try:
             p = roster.find(roster.update(lambda d: roster.add_staff(d, plan['dept'], plan['name'])), plan['dept'], plan['name'])
-        except roster.RosterError as e:
+        except (roster.RosterError, OSError) as e:
             return 1, str(e)
     title = roster.title(p)
     s = caller and snap['by_sid'].get(caller.get('sid'))
@@ -513,36 +463,45 @@ def _call(spec, task, model=None, wake=False, target=None) -> tuple:
     post_existed = paths.post_file(p['id']).exists()
     post = posts.ensure_post(p)
     report = posts.new_report_path(p['id'])
-    text = brief(task, p, caller, back, report, post)
+    text = brief(task, p, caller, report, post)
 
     if p.get('engine') == 'Agy':
         from . import mail
         who = roster.title(caller) if caller else '老板'
         mail.enqueue(p['id'], text, sender=who, sender_id=caller['id'] if caller else None)
         sent = time.time()
+        msg = '已新建 agy 岗位「%s」并投进信箱。\n汇报写在 %s 。' % (title, report)
 
         def note_agy(d):
             _record(d, p['id'], report, sent)
             if model and agy.is_agy_model(model):
-                roster.by_id(d, p['id'])['model'] = model
-        roster.update(note_agy)
+                (roster.by_id(d, p['id']) or {})['model'] = model
+        try:
+            roster.update(note_agy)
+        except (roster.RosterError, OSError, AttributeError) as e:
+            msg += '\n注意：信已投进信箱，但花名册没记上（%s）。别再叫一次。' % e
         mail.maybe_start()
-        return 0, '已新建 agy 岗位「%s」并投进信箱。\n汇报写在 %s 。' % (title, report)
+        return 0, msg
 
     if how == 'online':
-        if roster.caller_is_agy() or (caller and caller.get('engine') == 'Agy'):
+        if just_aligned or roster.caller_is_agy() or (caller and caller.get('engine') == 'Agy'):
             from . import mail
             who = roster.title(caller) if caller else '老板'
             mail.enqueue(p['id'], text, sender=who, sender_id=caller['id'] if caller else None)
             sent = time.time()
-            roster.update(lambda d: _record(d, p['id'], report, sent))
+            if just_aligned:
+                sess = p.get('session')
+                msg = '「%s」%s已投进信箱，等刚起的后台会话交接完再送。\n汇报写在 %s 。' % (
+                    title, ('（%s）' % sess) if sess else '', report)
+            else:
+                msg = '「%s」的窗口正开着，已代 agy 会话投进对方信箱等待送达。\n汇报写在 %s 。' % (title, report)
+            try:
+                roster.update(lambda d: _record(d, p['id'], report, sent))
+            except (roster.RosterError, OSError, AttributeError) as e:
+                msg += '\n注意：信已投进信箱，但花名册没记上（%s）。别再叫一次。' % e
             mail.maybe_start()
-            return 0, '「%s」的窗口正开着，已代 agy 会话投进对方信箱等待送达。\n汇报写在 %s 。' % (title, report)
-        # 12-13 App leader 接了 `| tail`，开头这句被截掉、退出码被吞，以为派出去了：首尾都写「没派出去」，再记一笔让巡查核对方收没收到
-        try:
-            roster.update(lambda d: roster.by_id(d, p['id']).update(hand_report=str(report), hand_at=time.time()))
-        except (roster.RosterError, OSError):
-            pass   # 记不上只是巡查少核一单，不影响 leader 照下面的话去送
+            return 0, msg
+        # 12-13 App leader 接了 `| tail`，开头这句被截掉、退出码被吞，以为派出去了：首尾都写「没派出去」
         return 3, ('没派出去：「%s」的窗口正开着（%s）。请直接用跨会话消息把任务发给会话「%s」，并把下面这段原样附在后面：\n\n%s\n\n'
                    '没派出去：上面这件要你用跨会话消息发给会话「%s」才算派了。'
                    % (title, plan['state'], plan['session'], text[text.index(RULES):], plan['session']))

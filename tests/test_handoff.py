@@ -309,3 +309,110 @@ class TestHandoff(Case):
         self.assertIsNone(roster.by_id(doc, 'app-3d'))
         (a,) = doc['archived']
         self.assertEqual((a['id'], a['old_sids'], a['model'], a['effort']), ('app-3d', before['old_sids'], before['model'], before['effort']))
+
+    def test_4_7_handoff_purges_residual_and_clears_handover_only_after_success(self):
+        from unittest import mock
+        from company import agyrun, mail
+        self.fake_home()
+        self.fake('agy_conv_list', 'Saved conversations: 0\n')
+
+        # 1. Claude 分支（Agy -> Claude）：bg_new 失败时不提前删残信、不清交接状态；成功后再清
+        roster.update(lambda d: roster.by_id(d, 'app-3d').update(
+            engine='Agy', sid='5b140000-1111-4222-8333-000000000471'))
+        mail.enqueue('app-3d', '上一轮断轮提醒', sender='系统', kind='crash_notice', now=100.0)
+        agyrun.update_state('app-3d', handover_stage='wait_turn', handover_id='hid-471', handover_at=100.0)
+        self.fake('bg_out', 'boom')
+        code_fail, _ = handoff.run('美术', force=True)
+        self.assertEqual(code_fail, 1)
+        self.assertEqual([m['kind'] for _, m in mail.pending_mails('app-3d')], ['crash_notice'])
+        self.assertEqual(agyrun.read_state('app-3d').get('handover_stage'), 'wait_turn')
+
+        self.unfake('bg_out')
+        self.agents(row=NEWROW)
+        code_ok, _ = handoff.run('美术', force=True)
+        self.assertEqual(code_ok, 0)
+        self.assertEqual(mail.pending_mails('app-3d'), [])
+        self.assertEqual(agyrun.read_state('app-3d').get('handover_stage', ''), '')
+
+        # 2. Agy 分支：roster.update 失败时不提前删原有残信、不篡改交接状态；成功后再清旧残信并保留新交接信
+        roster.update(lambda d: (
+            next(x for x in d['depts'] if x['name'] == 'App 开发部').update(engine='Agy'),
+            roster.by_id(d, 'app-3d').update(engine='Agy', sid='5b140000-1111-4222-8333-000000000472'),
+        ))
+        mail.enqueue('app-3d', '保留的断轮提醒', sender='系统', kind='crash_notice', now=200.0)
+        agyrun.update_state('app-3d', handover_stage='reconciling', handover_id='hid-472', handover_at=200.0)
+        with mock.patch.object(roster, 'update', side_effect=roster.RosterError('花名册：写盘失败')):
+            code_af, _ = handoff.run('美术', force=True)
+        self.assertEqual(code_af, 1)
+        self.assertEqual([m['kind'] for _, m in mail.pending_mails('app-3d')], ['crash_notice'])
+        self.assertEqual(agyrun.read_state('app-3d').get('handover_stage'), 'reconciling')
+
+        code_aok, _ = handoff.run('美术', force=True)
+        self.assertEqual(code_aok, 0)
+        self.assertEqual([m['kind'] for _, m in mail.pending_mails('app-3d')], ['handover'])
+
+    def test_4_8_handoff_bg_new_uncertain_error_warns_may_have_started(self):
+        self.fake_home()
+        self.fake('bg_out', 'unexpected cli output without job id')
+        code, msg = handoff.run('美术')
+        self.assertEqual(code, 1)
+        self.assertNotIn('没有换班', msg)
+        self.assertIn('可能已起，先核对 claude agents 里有没有', msg)
+        self.assertIn('App 开发部-美术-', msg)
+        self.assertIn('再决定是否重试', msg)
+
+    def test_a2_2_claude_to_claude_handoff_purges_residual_and_clears_handover_state(self):
+        from company import agyrun, mail
+        self.fake_home()
+        # Claude 人员身上留着上次切回或中断的残信与交接状态
+        mail.enqueue('app-3d', '残留交接信', sender='系统交接', kind='handover', now=100.0)
+        mail.enqueue('app-3d', '残留断轮信', sender='系统', kind='crash_notice', now=101.0)
+        mail.enqueue('app-3d', '真实待办任务', sender='老板', now=102.0)
+        agyrun.update_state('app-3d', handover_stage='wait_turn', handover_id='hid-c2c', handover_at=100.0)
+        (paths.agy_state_dir('app-3d') / 'reconcile-done.json').write_text('{"ok": true}', encoding='utf-8')
+
+        # 新会话起失败时不提前清理
+        self.fake('bg_out', 'boom')
+        code_fail, _ = handoff.run('美术', force=True)
+        self.assertEqual(code_fail, 1)
+        self.assertEqual(len(mail.pending_mails('app-3d')), 3)
+        self.assertEqual(agyrun.read_state('app-3d').get('handover_stage'), 'wait_turn')
+
+        # Claude -> Claude 换班确认新会话起来之后，残信和交接状态均被清掉，真活保留
+        self.unfake('bg_out')
+        self.agents(row=NEWROW)
+        code_ok, msg_ok = handoff.run('美术', force=True)
+        self.assertEqual(code_ok, 0, msg_ok)
+        self.assertEqual([m['text'] for _, m in mail.pending_mails('app-3d')], ['真实待办任务'])
+        self.assertEqual(agyrun.read_state('app-3d').get('handover_stage', ''), '')
+        self.assertFalse(agyrun.reconcile_done_file('app-3d').exists())
+
+    def test_a2_7_handoff_oserrors_logged_to_mail_failed_log(self):
+        from unittest import mock
+        from company import agyrun, mail
+        self.fake_home()
+        self.fake('agy_conv_list', 'Saved conversations: 0\n')
+
+        # 1. Claude 分支换班：purge_residual 与 clear_handover_state 抛 OSError 均记入 mail-failed.log
+        self.agents(row=NEWROW)
+        with mock.patch.object(mail, 'purge_residual', side_effect=OSError('清残信失败C')), \
+                mock.patch.object(agyrun, 'clear_handover_state', side_effect=OSError('清交接状态失败C')):
+            rc_c, msg_c = handoff.run('美术', force=True)
+        self.assertEqual(rc_c, 0, msg_c)
+        log_c = mail._failed_log().read_text(encoding='utf-8') if mail._failed_log().exists() else ''
+        self.assertIn('清残信失败C', log_c)
+        self.assertIn('清交接状态失败C', log_c)
+
+        # 2. Agy 分支换班：purge_residual 与 prepare_handover_files 抛 OSError 均记入 mail-failed.log
+        self.agents(new=False)
+        roster.update(lambda d: next(x for x in d['depts'] if x['name'] == 'App 开发部').update(engine='Agy'))
+        with mock.patch.object(mail, 'purge_residual', side_effect=OSError('清残信失败A')), \
+                mock.patch.object(agyrun, 'prepare_handover_files', side_effect=OSError('准备交接清单失败A')):
+            rc_a, msg_a = handoff.run('美术', force=True)
+        self.assertEqual(rc_a, 0, msg_a)
+        log_a = mail._failed_log().read_text(encoding='utf-8') if mail._failed_log().exists() else ''
+        self.assertIn('清残信失败A', log_a)
+        self.assertIn('准备交接清单失败A', log_a)
+
+
+

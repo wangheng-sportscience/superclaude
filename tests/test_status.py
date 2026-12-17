@@ -70,7 +70,8 @@ class TestStatus(Case):
         lock = paths.cache_dir() / 'status.lock'
         lock.unlink()
         lock.mkdir()
-        after = status.snapshot()
+        with mock.patch.object(status.time, 'time', return_value=before['at'] + status.CACHE_TTL + 1):
+            after = status.snapshot()
         self.assertTrue(after['stale'])
         self.assertTrue(after['failed'])
         self.assertEqual(after['by_sid'].keys(), before['by_sid'].keys())

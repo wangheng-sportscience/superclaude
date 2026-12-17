@@ -13,7 +13,7 @@ if sys.argv[1:] in (['card'], ['开工卡']):   # 每个 Claude 会话启动都�
     sys.exit(card.hook_main(sys.stdin))
 
 from company import (  # noqa: E402
-    agy, agyrun, assist, call, card, decide, disk, ext, grokusage, handoff, layout,
+    agy, agyrun, assist, call, decide, disk, ext, grokusage, handoff, layout,
     mail, moved, pane, paths, resume, roster, selfcheck, status, takeover, tui,
 )
 
@@ -238,7 +238,14 @@ def reconnect_cmd(args):
             if args or was_paused:
                 was_quota = st.get('last_state') == 'quota'
                 agyrun.clear_pause(person['id'])
-                label = '已解除额度停摆并触发轮转' if (was_quota and not was_paused) else '已解除连续失败暂停并触发轮转'
+                if was_paused and was_quota:
+                    label = '已解除额度停摆与连续失败暂停并触发轮转'
+                elif was_quota:
+                    label = '已解除额度停摆并触发轮转'
+                elif was_paused:
+                    label = '已解除连续失败暂停并触发轮转' if int(st.get('failures') or 0) >= 2 else '已解除暂停并触发轮转'
+                else:
+                    label = '已清状态并触发轮转'
                 print('「%s」：%s' % (roster.title(person), label))
                 if roster.target_engine(doc, person) != 'Agy':   # 人亲手敲的命令：每敲一次只试一次切回
                     res, detail = agyrun.align_person(person['id'], wait_grace=True)
@@ -271,8 +278,6 @@ def main(argv):
         return call_cmd(argv[1:])
     if argv[:1] in (['assist'], ['外包']):
         return assist_cmd(argv[1:])
-    if argv == ['card'] or argv == ['开工卡']:
-        return card.hook_main(sys.stdin)
     if argv in (['inbox'], ['等我']):
         offline = False
         try:

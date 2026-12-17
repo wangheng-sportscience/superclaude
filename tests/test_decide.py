@@ -485,7 +485,7 @@ class TestDecide(Case):
                         self.real_http('GET', '/api/items')
                 self.assertTrue(str(caught.exception))
                 self.assertNotIn(KEY, str(caught.exception))
-        with mock.patch.object(decide, '_http', return_value=(500, b'{"error":"bad"}')):
+        with mock.patch.object(decide, '_http', side_effect=decide.Unreachable('拍板页返回错误（HTTP 500）')):
             code, out, err = self.cli('ask', 'app', self.input_file({'title': 'x'}))
         self.assertEqual(code, 5)
         self.assertNotIn(KEY, out + err)
@@ -614,6 +614,37 @@ class TestDecide(Case):
             self.assertIn('superclaude ask', text)
             self.assertIn('superclaude answers', text)
             self.assertNotIn('claude.ai 网页让他在上面点选', text.replace('不要另发 claude.ai 网页让他在上面点选', ''))
+
+    def test_2_5_answers_push_failure_does_not_half_persist_or_reprint(self):
+        first = self.submit(title='第一件事')
+        second = self.submit(title='第二件事')
+        ans1 = {'choice': 'A', 'note': '', 'ts': ANSWER_TS}
+        ans2 = {'choice': 'B', 'note': '', 'ts': ANSWER_TS}
+        self.answer_online(first, ans1)
+        online_first = list(self.online)
+        self.answer_online(second, ans2)
+        self.online = online_first + list(self.online)
+
+        def fail_put_first(method, path, body=None, headers=None):
+            if method == 'PUT' and path == '/api/items/' + first['id'] and isinstance(body, dict) and body.get('delivered'):
+                raise decide.Unreachable('回推第一件时断网')
+            return self._http(method, path, body, headers)
+
+        with mock.patch.object(decide, '_http', side_effect=fail_put_first):
+            code1, out1, _ = self.cli('answers', 'app')
+        self.assertEqual(code1, 0, out1)
+        self.assertIn('[app-1] 第一件事', out1)
+        self.assertIn('[app-2] 第二件事', out1)
+        self.assertTrue(self.local('app', 1)['delivered'])
+        self.assertTrue(self.local('app', 2)['delivered'])
+        self.assertFalse(self.local('app', 1)['pushed'])
+        self.assertTrue(self.local('app', 2)['pushed'])
+
+        code2, out2, _ = self.cli('answers', 'app')
+        self.assertEqual(code2, 0, out2)
+        self.assertIn('没有新回话', out2)
+        self.assertNotIn('他选了：B', out2)
+
 
 
 class TestDeliver(TestDecide):

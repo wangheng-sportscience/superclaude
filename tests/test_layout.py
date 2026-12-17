@@ -91,9 +91,9 @@ class TestLayout(Case):
         from unittest import mock
         calls = []
         tabs_seq = [
-            [('zongkong', False, 0), ('app', True, 1)],
-            [('zongkong', False, 0), ('app', True, 1), ('app-2', False, 2)],
-            [('zongkong', False, 0), ('app', False, 1), ('app-2', True, 2)],
+            [('zongkong', False, 0), ('app', True, 1), ('_outside', False, 9)],
+            [('zongkong', False, 0), ('app', True, 1), ('app-2', False, 2), ('_outside', False, 9)],
+            [('zongkong', False, 0), ('app', False, 1), ('app-2', True, 2), ('_outside', False, 9)],
         ]
         with mock.patch.object(layout.ext, 'tabs', side_effect=lambda: tabs_seq.pop(0)), \
                 mock.patch.object(layout.ext, 'zj', side_effect=lambda *a: (calls.append(a), '')[1]), \
@@ -103,3 +103,28 @@ class TestLayout(Case):
         self.assertEqual(tabs_seq, [])
         self.assertEqual([c[0] for c in calls], ['new-tab', 'go-to-tab-name', 'move-focus'])
         self.assertEqual(calls[1], ('go-to-tab-name', 'app'))
+
+    def test_2_6_closed_outside_tab_is_restored_by_sync_and_goto(self):
+        self.fake('tabs.txt', ''.join(p['id'] + '\n' for p in self.people))
+        self.assertNotIn('_outside', self.tabs())
+        self.assertEqual(layout.sync_tabs(self.people), (['_outside'], []))
+        self.assertIn('_outside', self.tabs())
+        self.assertEqual(self.active(), 'app')
+
+        # 还没触发花名册变更时直接点去 _outside 页，也能自己补回来并切过去
+        self.fake('tabs.txt', ''.join(p['id'] + '\n' for p in self.people))
+        layout.goto('_outside')
+        self.assertIn('_outside', self.tabs())
+        self.assertEqual(self.active(), '_outside')
+
+    def test_a2_6_goto_and_sync_tabs_share_new_tab_wait_helper(self):
+        from unittest import mock
+        self.assertTrue(callable(getattr(layout, '_new_tab', None)))
+        with mock.patch.object(layout, '_new_tab', wraps=layout._new_tab) as spy_new:
+            self.fake('tabs.txt', ''.join(p['id'] + '\n' for p in self.people))
+            layout.sync_tabs(self.people)
+            self.fake('tabs.txt', ''.join(p['id'] + '\n' for p in self.people))
+            layout.goto('_outside')
+        self.assertEqual([c.args[0] for c in spy_new.call_args_list], ['_outside', '_outside'])
+
+

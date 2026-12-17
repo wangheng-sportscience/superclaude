@@ -53,7 +53,7 @@ _LEADER = ('你负责拆活、派活、验收，自己不钻长活：超过十�
 _NUDGE = '\n注意：你现在带着约 %d 万 token 的历史（超过 20 万）。手上这件收尾后，更新岗位文件，运行 `superclaude handoff` 换班，别再接新活。'
 _ARCHIVED = ('——公司开工卡——\n你原来是「%s」，这个岗位已经收工归档。别再以这个岗位的身份派活、改文件或写汇报。老板找你查旧事，照查。')
 _RETIRED = ('——公司开工卡——\n你原来是「%s」，已经换班下岗：这个岗位%s。别再以这个岗位的身份派活、改文件或写汇报。'
-            '老板找你时，告诉他去任务栏点「%s」接新会话；他要你查旧事，照查。')
+            '老板找你时，告诉他去任务栏点「%s」%s；他要你查旧事，照查。')
 
 
 def mark_starting(session_name: str, pid: str, now: float = None) -> None:
@@ -118,8 +118,14 @@ def text_for(doc: dict, sid: str, title: Optional[str] = None, ctx: Optional[int
         return _card(doc, p, ctx)
     p = next((x for x in doc['people'] if sid in (x.get('old_sids') or [])), None)
     if p:
-        who = '现在由会话「%s」负责' % p['session'] if p.get('session') else '现在还没有新会话'
-        return _RETIRED % (roster.title(p), who, roster.title(p))
+        title_p = roster.title(p)
+        if p.get('engine') == 'Agy':
+            who = '现在在 agy 上运行（发消息用 `superclaude tell %s "<话>"`）' % p['id']
+            act = '按回车打开 Agy 交互界面'
+        else:
+            who = '现在由会话「%s」负责' % p['session'] if p.get('session') else '现在还没有新会话'
+            act = '接新会话'
+        return _RETIRED % (title_p, who, title_p, act)
     a = next((x for x in doc.get('archived') or [] if x.get('sid') == sid or sid in (x.get('old_sids') or [])), None)
     if a:
         return _ARCHIVED % roster.title(a)

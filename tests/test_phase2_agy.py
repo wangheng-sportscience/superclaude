@@ -47,7 +47,9 @@ class TestPhase2Agy(Case):
         self.assertEqual(roster.target_engine(doc, zong), 'Claude')
         self.assertEqual(roster.find(doc, 'App 开发部', '新员工')['engine'], 'Agy')
 
-        doc = roster.update(lambda d: d.update(engine='Agy'))
+        doc = roster.update(lambda d: (d.update(engine='Agy'), roster.by_id(d, 'zongkong').update(engine_pin='Claude')))
+        self.assertEqual(roster.target_engine(doc, roster.by_id(doc, 'zongkong')), 'Claude')   # 单人钉死优先于顶层
+        doc = roster.update(lambda d: roster.by_id(d, 'zongkong').pop('engine_pin'))
         self.assertEqual(roster.target_engine(doc, zong), 'Agy')
 
         bad = json.loads(json.dumps(doc))
@@ -250,3 +252,90 @@ class TestPhase2Agy(Case):
         self.fake('agy_rc_status', 'not running\n')
         self.assertEqual(selfcheck.run(), [])
         self.assertTrue(any('agy remote-control start' in x for x in selfcheck.hints()))
+
+    def test_1_4_open_interactive_handles_roster_load_error_after_align(self):
+        from unittest import mock
+        from company import agyrun
+        roster.update(lambda d: next(x for x in d['depts'] if x['name'] == 'App 开发部').update(engine='Agy'))
+        first_doc = roster.load()
+        calls = [first_doc]
+
+        def flaky_load():
+            if calls:
+                return calls.pop(0)
+            raise roster.RosterError('花名册：文件不是合法 JSON')
+
+        with mock.patch.object(agyrun, 'align_person', return_value=('aligned', '已切到 Agy')), \
+                mock.patch.object(roster, 'load', side_effect=flaky_load):
+            rc = agyrun.open_interactive('app')
+        self.assertEqual(rc, agyrun.OPEN_REFUSED)
+        self.assertIn('不是合法 JSON', agyrun.read_state('app').get('open_note', ''))
+
+    def test_1_1_open_interactive_grace_deadline_uses_monotonic(self):
+        import errno
+        from unittest import mock
+        from company import agyrun, ext
+        roster.update(lambda d: (
+            next(x for x in d['depts'] if x['name'] == 'App 开发部').update(engine='Agy'),
+            roster.by_id(d, 'app').update(engine='Agy', sid=AGY_SID_1),
+        ))
+        wall_times = iter([5000.0, 4000.0, 4001.0, 4002.0, 4003.0, 4004.0, 4005.0])
+        mono_times = iter([100.0, 105.0, 121.0, 122.0])
+        sleeps = []
+        real_flock = agyrun.fcntl.flock
+        first_lock = [True]
+
+        def fake_flock(fd, op):
+            if first_lock[0] and (op & agyrun.fcntl.LOCK_NB):
+                first_lock[0] = False
+                raise OSError(errno.EAGAIN, 'Resource temporarily unavailable')
+            return real_flock(fd, op)
+
+        def fake_sleep(sec):
+            sleeps.append(sec)
+            if len(sleeps) > 3:
+                raise AssertionError('陷入时钟回拨死循环')
+
+        with mock.patch.object(agyrun.fcntl, 'flock', side_effect=fake_flock), \
+                mock.patch.object(agyrun, '_wait_for_run_lock'), \
+                mock.patch.object(ext, 'agy_active_conversations', return_value={AGY_SID_1.lower()}), \
+                mock.patch.object(agyrun.time, 'time', side_effect=lambda: next(wall_times, 4005.0)), \
+                mock.patch.object(agyrun.time, 'monotonic', side_effect=lambda: next(mono_times, 130.0)), \
+                mock.patch.object(agyrun.time, 'sleep', side_effect=fake_sleep), \
+                mock.patch('builtins.print'):
+            rc = agyrun.open_interactive('app', wait=True)
+        self.assertEqual(rc, agyrun.OPEN_REFUSED)
+        self.assertEqual(len(sleeps), 1)
+
+    def test_4_13_reconnect_unpaused_agy_says_cleared_state_not_unpaused(self):
+        import contextlib
+        import importlib.machinery
+        import importlib.util
+        import io
+        from unittest import mock
+        from company import agyrun
+        loader = importlib.machinery.SourceFileLoader('sc_4_13', BIN)
+        sc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(sc)
+
+        roster.update(lambda d: (
+            next(x for x in d['depts'] if x['name'] == 'App 开发部').update(engine='Agy'),
+            roster.by_id(d, 'app').update(engine='Agy', sid=AGY_SID_1),
+        ))
+        agyrun.update_state('app', paused=False, failures=0, last_state='ok', last_error='')
+        buf = io.StringIO()
+        with mock.patch.object(sc.mail, 'maybe_start'), contextlib.redirect_stdout(buf):
+            self.assertEqual(sc.reconnect_cmd(['app']), 0)
+        out = buf.getvalue()
+        self.assertIn('已清状态并触发轮转', out)
+        self.assertNotIn('已解除', out)
+
+        agyrun.update_state('app', paused=True, failures=2, last_state='quota', last_error='额度')
+        buf2 = io.StringIO()
+        with mock.patch.object(sc.mail, 'maybe_start'), contextlib.redirect_stdout(buf2):
+            self.assertEqual(sc.reconnect_cmd(['app']), 0)
+        out2 = buf2.getvalue()
+        self.assertIn('额度', out2)
+        self.assertIn('暂停', out2)
+
+

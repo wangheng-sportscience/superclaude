@@ -1,22 +1,52 @@
 """认领「转到后台」的会话：在窗口里按 ← 之后会话 ID 变了、名字不变，Claude Code 在原会话对话记录末尾追加一行
 {"type": "continued-in", "sessionId": <原 ID>, "continuedInSessionId": <新 ID>}。只认这一行，不靠名字，把花名册改指新 ID。"""
+import gzip
 import json
 import os
+import time
+import zlib
 from typing import Optional
 
-from . import paths, roster
+from . import paths, roster, status
 
 TAIL = 64 * 1024   # 那一行是原会话写下的最后内容之一，读末尾这么多就够
 MAX_HOPS = 5       # 新会话又被转了一次，它自己的记录里也有这一行：最多顺这么多次
+MISS_TTL = 5.0     # 「没找到对话记录」的短缓存秒数，避免十几个任务栏每秒重扫目录
 # 会话 ID -> (对话记录文件, (修改时间, 大小), 读出的下一个会话 ID)。任务栏每秒刷新：找到过的文件没变就不重找、不重读。
-# ponytail: 压根没有对话记录的会话每次都重找一遍（150 个项目目录实测一次约 0.5 毫秒）；这种人多了再记「没找到」
 _seen = {}
+_miss = {}
+
+
+def _find_transcript(sid):
+    pdir = paths.projects_dir()
+    return (next(pdir.glob('*/%s.jsonl' % sid), None)
+            or next(pdir.glob('*/*/%s.jsonl' % sid), None)
+            or next(pdir.glob('*/%s.jsonl.gz' % sid), None)
+            or next(pdir.glob('*/*/%s.jsonl.gz' % sid), None))
 
 
 def _read(path, sid) -> Optional[str]:
     """对话记录末尾 sessionId 是 sid 的最后一行 continued-in 接到的会话 ID。读不了、坏行、字段不对都当没有这一行。
     倒着读，先碰到它自己的 user/assistant 行就是没有：转走之后原会话又被 --resume 接着聊过，那一行作废，
     不然它一停，花名册就被拽回转走的那份旧分叉。"""
+    if str(path).endswith('.gz'):
+        continued = None
+        try:
+            with gzip.open(str(path), 'rt', encoding='utf-8', errors='replace') as gf:
+                for raw in gf:
+                    try:
+                        rec = json.loads(raw)
+                    except (ValueError, RecursionError):
+                        continue
+                    if not isinstance(rec, dict) or rec.get('sessionId') != sid:
+                        continue
+                    if rec.get('type') in ('user', 'assistant'):
+                        continued = None
+                    elif rec.get('type') == 'continued-in' and roster.is_sid(rec.get('continuedInSessionId')):
+                        continued = rec['continuedInSessionId']
+        except (OSError, EOFError, gzip.BadGzipFile, zlib.error):
+            return None
+        return continued
     try:
         with open(str(path), 'rb') as f:
             f.seek(max(0, f.seek(0, os.SEEK_END) - TAIL))
@@ -37,23 +67,39 @@ def _read(path, sid) -> Optional[str]:
     return None
 
 
-def _stat(path):
-    try:
-        st = path.stat()
-        return st.st_mtime_ns, st.st_size
-    except OSError:
-        return None
-
-
 def _next(sid) -> Optional[str]:
+    pdir = paths.projects_dir()
+    gz_key = (pdir, sid, 'gz')
     hit = _seen.get(sid)
     path = hit and hit[0]
-    key = path and _stat(path)
-    if not key:   # 第一次看这个会话，或者文件不在原处了：重新找（和 status.context_tokens 同一个地方）
-        path = next(paths.projects_dir().glob('*/%s.jsonl' % sid), None)
-        key = path and _stat(path)
-        if not key:
+    if path and str(path).endswith('.gz') and pdir.is_dir():
+        now = time.monotonic()
+        if now >= _miss.get(gz_key, 0.0):
+            plain = next(pdir.glob('*/%s.jsonl' % sid), None) or next(pdir.glob('*/*/%s.jsonl' % sid), None)
+            if plain:
+                path = plain
+                _miss.pop(gz_key, None)
+            else:
+                _miss[gz_key] = now + MISS_TTL
+    key = path and status._stat_key(path)
+    if not key:   # 第一次看这个会话，或者文件不在原处了：重新找（含 .jsonl.gz 和二级归档目录）
+        if hit:
+            _seen.pop(sid, None)
+        if not pdir.is_dir():
             return None
+        now = time.monotonic()
+        if now < _miss.get((pdir, sid), 0.0):
+            return None
+        path = _find_transcript(sid)
+        key = path and status._stat_key(path)
+        if not key:
+            _miss[(pdir, sid)] = now + MISS_TTL
+            return None
+        _miss.pop((pdir, sid), None)
+        if str(path).endswith('.gz'):
+            _miss[gz_key] = now + MISS_TTL
+        else:
+            _miss.pop(gz_key, None)
     if hit and hit[:2] == (path, key):
         return hit[2]
     got = _read(path, sid)

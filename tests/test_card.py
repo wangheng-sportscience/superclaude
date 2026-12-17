@@ -113,6 +113,32 @@ class TestCard(Case):
         t = card.text_for(roster.load(), SID_OLD)
         self.assertNotIn('「」', t); self.assertIn('还没有新会话', t)
 
+    def test_4_11_retired_claude_card_says_now_on_agy(self):
+        def to_agy(d):
+            roster.by_id(d, 'app-ios')['engine'] = 'Agy'
+            roster.set_agy_sid(d, 'app-ios', '5b140000-1111-4222-8333-000000000411')
+        roster.update(to_agy)
+        t = card.text_for(roster.load(), SID_OLD)
+        self.assertIn('现在在 agy 上', t)
+        self.assertIn('superclaude tell app-ios', t)
+        self.assertNotIn('还没有新会话', t)
+
+    def test_a2_9_retired_claude_card_on_agy_replaces_tail_guidance(self):
+        # Claude 岗位下岗卡保留「接新会话」
+        t_claude = card.text_for(roster.load(), SID_OLD)
+        self.assertIn('去任务栏点「App 开发部 · iOS」接新会话', t_claude)
+
+        # 岗位在 Agy 上时，结尾那句一并换成打开 Agy 交互界面的正确说法，不再写「接新会话」
+        roster.update(lambda d: (
+            roster.by_id(d, 'app-ios').update(engine='Agy'),
+            roster.set_agy_sid(d, 'app-ios', '5b140000-1111-4222-8333-00000000a209'),
+        ))
+        t_agy = card.text_for(roster.load(), SID_OLD)
+        self.assertNotIn('接新会话', t_agy)
+        self.assertIn('去任务栏点「App 开发部 · iOS」', t_agy)
+        self.assertIn('Agy 交互界面', t_agy)
+
+
     def test_archived_card(self):
         doc = dict(self.doc, archived=[{'id': 'x', 'dept': 'App 开发部', 'name': '文案', 'sid': SID_ARCH, 'old_sids': [SID_OLD[:-1] + 'b']}])
         for sid in (SID_ARCH, SID_OLD[:-1] + 'b'):

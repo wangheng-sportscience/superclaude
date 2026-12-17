@@ -39,11 +39,18 @@ def layout_kdl(people) -> str:
     return 'layout {\n%s}\n' % textwrap.indent(tabs, '    ')
 
 
+def _new_tab(pid) -> None:
+    if not ext.zj('new-tab', '--name', pid, '--layout-string', tab_kdl(pid)).strip():
+        deadline = time.monotonic() + 10   # zellij 0.44.3 高负载下 new-tab 超 1 秒先空手返回，等它真正落完页再切回原页
+        while time.monotonic() < deadline and not any(n == pid and a for n, a, _ in ext.tabs()):
+            time.sleep(0.2)
+
+
 def sync_tabs(people, gone=()) -> tuple:
     """花名册有、标签页没有的建上；gone（上一份花名册有、这一份没有的编号）那几页关掉，别的页一律不碰
     （包括老板自己开的）。返回（新建的，关掉的）。
     十几个任务栏会同时来同步，加锁排队，在锁里现查标签页，后来的就什么都不用做。"""
-    want = [p['id'] for p in people]
+    want = [p['id'] for p in people] + [OUTSIDE]
     lock_path = paths.cache_dir() / 'tabs.lock'
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with open(str(lock_path), 'w') as lock:
@@ -58,10 +65,7 @@ def sync_tabs(people, gone=()) -> tuple:
         closed = []
         try:
             for pid in added:
-                if not ext.zj('new-tab', '--name', pid, '--layout-string', tab_kdl(pid)).strip():
-                    deadline = time.monotonic() + 10   # zellij 0.44.3 高负载下 new-tab 超 1 秒先空手返回，等它真正落完页再切回原页
-                    while time.monotonic() < deadline and not any(n == pid and a for n, a, _ in ext.tabs()):
-                        time.sleep(0.2)
+                _new_tab(pid)
             for name, tid in closing:   # 按编号关：不用先切过去，切换没成功也不会关错页
                 ext.zj('close-tab', '--tab-id', str(tid))
                 closed.append(name)
@@ -76,5 +80,7 @@ def sync_tabs(people, gone=()) -> tuple:
 
 def goto(pid) -> None:
     ext.zj('move-focus', 'right')   # 离开的这页焦点还给对话位，下次不管怎么回来，打字都进对话
+    if pid == OUTSIDE and not any(name == OUTSIDE for name, _, _ in ext.tabs()):
+        _new_tab(OUTSIDE)
     ext.zj('go-to-tab-name', pid)
     ext.zj('move-focus', 'right')   # 到达那页焦点给对话位，接着就能打字

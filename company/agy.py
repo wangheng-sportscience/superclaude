@@ -29,8 +29,11 @@ _ALIASES = {
 }
 
 
+_GPT_MODEL = re.compile(r'^gpt-[a-z0-9][a-z0-9.-]*$')
+
+
 def is_agy_model(model) -> bool:
-    return isinstance(model, str) and model in AGY_MODELS
+    return isinstance(model, str) and (model in AGY_MODELS or bool(_GPT_MODEL.fullmatch(model)))
 
 
 def resolve_model(*candidates) -> str:
@@ -56,20 +59,19 @@ def binary() -> str:
 def bucket(model) -> str:
     if model in GEMINI:
         return 'gemini'
-    if isinstance(model, str) and model.startswith(('claude-', 'gpt')):
+    if isinstance(model, str) and (model in AGY_3P or bool(_GPT_MODEL.fullmatch(model))):
         return '3p'
     raise AgyError('不认识的模型：%r（额度桶表里没有，不猜）' % (model,))
 
 
 def default_model() -> str:
     f = paths.agy_settings_file()
-    try:
-        doc = json.loads(f.read_text(encoding='utf-8'))
-        if isinstance(doc, dict) and doc.get('model') in (None, ''):   # 没选过模型（没这个键、null、空串）：只读不改，用代码里的默认
-            return DEFAULT_MODEL
-        raw = doc['model']
-    except (OSError, ValueError, KeyError, TypeError, RecursionError) as e:
-        raise AgyError('读不出 agy 的默认模型：%s（%s）' % (f, e))
+    doc = paths.cached_json(f, lambda d: d if isinstance(d, dict) else None)
+    if doc is None:
+        raise AgyError('读不出 agy 的默认模型：%s' % f)
+    raw = doc.get('model')
+    if raw in (None, ''):   # 没选过模型（没这个键、null、空串）：只读不改，用代码里的默认
+        return DEFAULT_MODEL
     if not isinstance(raw, str):
         raise AgyError('agy 的默认模型不是字符串：%s' % f)
     slug = re.sub(r'\s+', '-', re.sub(r'[()]', '', raw.lower()).strip())

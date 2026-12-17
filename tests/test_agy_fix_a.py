@@ -1109,7 +1109,7 @@ class TestAgyFixA(Case):
 
         printed = [x for x in buf.getvalue().splitlines() if x.strip()]
         self.assertGreaterEqual(len(printed), 3, printed)
-        self.assertEqual(printed[0], '正在跑交接第一轮（读岗位文件、写接手清单），跑完自动打开 agy 界面（退出 agy 后自动回到这里）')
+        self.assertEqual(printed[0], '正在跑交接第一轮（读岗位文件、写接手清单），跑完自动打开 Agy 界面（退出 Agy 后自动回到这里）')
         self.assertIn('先读岗位文件和最近三份汇报 核对台账明细', printed[1])
         self.assertIn('已写出接手清单', printed[2])
 
@@ -1131,7 +1131,7 @@ class TestAgyFixA(Case):
                 mock.patch.object(ext, 'agy_interactive', return_value=0):
             self.assertEqual(agyrun.open_interactive('food'), 0)
         printed2 = [x for x in buf2.getvalue().splitlines() if x.strip()]
-        self.assertEqual(printed2[0], '正在跑交接第一轮（读岗位文件、写接手清单），跑完自动打开 agy 界面（退出 agy 后自动回到这里）')
+        self.assertEqual(printed2[0], '正在跑交接第一轮（读岗位文件、写接手清单），跑完自动打开 Agy 界面（退出 Agy 后自动回到这里）')
         self.assertTrue(any('仅在最终结果返回接手摘要' in x for x in printed2[1:]), printed2)
         self.assertIn('仅在最终结果返回接手摘要', (paths.agy_state_dir('food') / 'turns.log').read_text(encoding='utf-8'))
 
@@ -1458,7 +1458,7 @@ class TestAgyFixA(Case):
             fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
             lines_p, _, _ = pane.plan(roster.by_id(roster.load(), 'app'), {'by_sid': {}, 'all': [], 'assists': []}, None)
         joined_p = '\n'.join(lines_p)
-        self.assertIn('退出 agy 后自动回到这里', joined_p)
+        self.assertIn('退出 Agy 后自动回到这里', joined_p)
         self.assertNotIn('Ctrl+C', joined_p)
 
     def test_r3_minor1_grace_check_uses_fresh_wall_time_instead_of_caller_now(self):

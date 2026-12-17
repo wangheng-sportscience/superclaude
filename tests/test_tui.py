@@ -40,7 +40,7 @@ class TestTui(Case):
         snap = {**tui.status.snapshot(), 'by_sid': {sid: {'waiting': True}}}
         with mock.patch.object(tui.status, 'snapshot', return_value=snap):
             tui.refresh(self.st)
-        self.assertEqual([r['text'] for r in self.st.rows if r['kind'] == 'outside'], ['全部会话'])
+        self.assertEqual([r['text'] for r in self.st.rows if r['kind'] == 'outside'], [])
 
     def test_parse_input(self):
         self.assertEqual(tui.parse_input(b'\x1b[<0;11;6M'), [])                       # 按下不算
@@ -93,7 +93,7 @@ class TestTui(Case):
         self.assertEqual(tui.on_event(self.st, ('click', 5, 1)), [('focus',)])                           # 顶部空行
         self.assertEqual(tui.on_event(self.st, ('click', 5, 2)), [('focus',)])                           # 表头
         self.assertEqual(tui.on_event(self.st, ('click', 5, 999)), [('focus',)])
-        self.assertEqual(tui.on_event(self.st, ('click', 5, self.row_y('＋ 加人、改任务栏：跟总裁办公室说'))), [('goto', 'zongkong')])
+        self.assertEqual(tui.on_event(self.st, ('click', 5, self.row_y('总裁办公室'))), [('goto', 'zongkong')])
 
     def test_keys_skip_unclickable_rows(self):
         self.st.cur = self.row_y('总裁办公室') - 1
@@ -169,14 +169,14 @@ class TestTui(Case):
         self.assertIsNone(self.st.cur)
 
     def test_roster_failure_also_keeps_cursor_on_same_person(self):
-        self.st.cur = next(i for i, r in enumerate(self.st.rows) if r['kind'] == 'jump')
+        self.st.cur = next(i for i, r in enumerate(self.st.rows) if r.get('pid') == 'zongkong')
         self.fake('agents.json', json.dumps([{'kind': 'interactive', 'state': 'blocked', 'pid': 4242,
                                               'sessionId': '0e0e0e0e-0000-4000-8000-000000000001'}]))
         (paths.cache_dir() / 'status.json').unlink()
         paths.roster_file().write_text('{坏的', encoding='utf-8')
         self.touch_roster(5)
         tui.refresh(self.st)
-        self.assertEqual(self.st.rows[self.st.cur]['kind'], 'jump')
+        self.assertEqual(self.st.rows[self.st.cur]['kind'], 'person')
         self.assertEqual(self.st.rows[self.st.cur]['pid'], 'zongkong')
 
     def test_removed_persons_own_taskbar_does_not_sync(self):
@@ -201,14 +201,14 @@ class TestTui(Case):
         self.assertIn('agy', [r.get('pid') for i, r in win if i is not None])
 
     def test_bottom_height_and_visible_rows(self):
-        self.assertEqual((tui.bottom_height(23), tui.bottom_height(24)), (3, 7))
-        self.assertEqual((tui._vis(tui.State(me='app', size=(36, 40))), tui._vis(tui.State(me='app', size=(36, 12)))), (33, 9))
+        self.assertEqual((tui.bottom_height(23), tui.bottom_height(24)), (3, 10))
+        self.assertEqual((tui._vis(tui.State(me='app', size=(36, 40))), tui._vis(tui.State(me='app', size=(36, 12)))), (30, 9))
 
     def test_bottom_height_adds_one_only_when_another_org_exists(self):
         self.put_orgs(both=False)
-        self.assertEqual((tui.bottom_height(23), tui.bottom_height(24)), (3, 7))
+        self.assertEqual((tui.bottom_height(23), tui.bottom_height(24)), (3, 10))
         self.put_orgs()
-        self.assertEqual((tui.bottom_height(23), tui.bottom_height(24)), (4, 8))
+        self.assertEqual((tui.bottom_height(23), tui.bottom_height(24)), (4, 12))
 
     def test_bottom_lines_follow_height_and_keep_exact_width(self):
         lim = {'five': (1, None), 'week': (2, None), 'age': 1, 'mtime': 100}
@@ -244,18 +244,27 @@ class TestTui(Case):
             },
         }), encoding='utf-8')
 
-        # 1. Claude 模式下 bottom_lines 输出与直接拼 claude_lines + helper_lines 逐字一致
+        # 1. Claude 模式下 bottom_lines 输出与直接拼 claude_lines(full=True) + claude_lower_lines + switch_tip_line 逐字一致
         self.st.top_engine = 'Claude'
+        self.st.quota_engine = 'Claude'
+        for p in self.st.people:
+            if p.get('role') == 'console':
+                p['engine'] = 'Claude'
         for both in (False, True):
             self.put_orgs(both=both)
             cached = tui.org.cached()
-            want = (render.claude_lines(render.read_limits(), 36, now, tui.bottom_notice(self.st, now=now), cached)
-                    + render.helper_lines(render.read_helper_limits(now), 36, now))
+            want = (render.claude_lines(render.read_limits(), 36, now, tui.bottom_notice(self.st, now=now), cached, full=True)
+                    + render.claude_lower_lines(cached, render.read_helper_limits(now, with_resets=True), 36, now)
+                    + [render.switch_tip_line(36)])
             got = tui.bottom_lines(self.st, 36, 30, now, org_state=cached)
             self.assertEqual(got, want)
 
-        # 2. Agy 模式下换位：上方是 agy 桶进度条，下方是两个 Claude 号和 Grok；行数严格等于 bottom_height
+        # 2. Agy 模式下换位：上方是 Agy 桶进度条，下方是两个 Claude 号和 Grok；行数严格等于 bottom_height
         self.st.top_engine = 'Agy'
+        self.st.quota_engine = 'Agy'
+        for p in self.st.people:
+            if p.get('role') == 'console':
+                p['engine'] = 'Agy'
         for both, h in ((False, 23), (False, 24), (True, 23), (True, 24)):
             self.put_orgs(both=both)
             for width in (20, 24, 30, 36, 44):
@@ -264,28 +273,30 @@ class TestTui(Case):
                     self.assertEqual(len(lines), tui.bottom_height(h))
                     self.assertEqual([render.dw(render.plain(x)) for x in lines], [width] * len(lines))
 
-        # 下方：两个 Claude 号各占一行（名字 5h 周 几号重置），再一行 Grok
+        # 下方：两个 Claude 号各占两行进度条（名字只在第一行、剩余时长），再一行 Grok，最末一行固定斜体用法提示
         self.put_orgs(both=True)
         agy_screen = [render.plain(x) for x in tui.bottom_lines(self.st, 36, 30, now)]
         self.assertEqual(len(agy_screen), tui.bottom_height(30))
-        self.assertEqual(agy_screen[0].strip(), 'agy · Gemini')
+        self.assertEqual(agy_screen[0].strip(), 'Agy · Gemini')
         self.assertIn('18%', agy_screen[1]); self.assertIn('40m', agy_screen[1])
         self.assertIn('35%', agy_screen[2]); self.assertIn('2d0h', agy_screen[2])
-        cur, other, grok = agy_screen[5], agy_screen[6], agy_screen[7]
-        self.assertTrue(cur.lstrip().startswith('乙组织'), cur)
-        self.assertIn('96%', cur); self.assertIn('82%', cur); self.assertIn(expect_date, cur)
-        self.assertTrue(other.lstrip().startswith('甲组织'), other)
-        self.assertIn('0%', other); self.assertNotIn('100%', other)    # 甲组织的重置时刻 900 早已过去，归 0%
+        cur5, curw, other5, otherw, grok = agy_screen[6], agy_screen[7], agy_screen[8], agy_screen[9], agy_screen[10]
+        self.assertTrue(cur5.lstrip().startswith('乙组织'), cur5)
+        self.assertIn('96%', cur5); self.assertIn('1h00m', cur5)
+        self.assertIn('82%', curw); self.assertIn('4d0h', curw)
+        self.assertTrue(other5.lstrip().startswith('甲组织'), other5)
+        self.assertIn('0%', other5); self.assertNotIn('100%', other5 + otherw)   # 甲组织重置时刻 900 已过去，归 0%
         self.assertTrue(grok.lstrip().startswith('Grok'), grok)
-        self.assertEqual(render.dw(cur[:cur.index('Wk')]), render.dw(other[:other.index('Wk')]))   # 两个号的周额度对齐成一列（按显示列）
+        self.assertEqual(render.dw(curw[:curw.index('Wk')]), render.dw(otherw[:otherw.index('Wk')]))
+        self.assertIn('按 T 全员切换 Claude ⇄ Agy', agy_screen[-1])
 
-        # 只有一个号：上方照样有另一个桶那行，下方是这个号和 Grok
+        # 只有一个号：上方照样有另一个桶两行，下方是这个号两行和 Grok 一行 + 提示一行
         self.put_orgs(both=False)
         one = [render.plain(x) for x in tui.bottom_lines(self.st, 36, 30, now)]
         self.assertEqual(len(one), tui.bottom_height(30))
         self.assertTrue(one[3].lstrip().startswith('3P'), one[3])
-        self.assertTrue(one[5].lstrip().startswith('乙组织'), one[5])
-        self.assertTrue(one[6].lstrip().startswith('Grok'), one[6])
+        self.assertTrue(one[6].lstrip().startswith('乙组织'), one[6])
+        self.assertTrue(one[8].lstrip().startswith('Grok'), one[8])
 
         # 3. 没有 agy 数据时不抛异常，且宽度照样精确
         paths.agy_usage_file().unlink()
@@ -309,7 +320,7 @@ class TestTui(Case):
         tui.refresh(self.st)
         row = next(r for r in self.st.rows if r.get('pid') == 'app-3d')
         self.assertEqual((row['cat'], row['right']), ('wait', '等回话'))     # 不是「没开」
-        self.assertEqual([r['text'] for r in self.st.rows if r['kind'] == 'outside'], ['全部会话'])      # 也不算任务栏以外在等的
+        self.assertEqual([r['text'] for r in self.st.rows if r['kind'] == 'outside'], [])      # 也不算任务栏以外在等的
         p = roster.by_id(roster.load(), 'app-3d')
         self.assertEqual((p['sid'], p['old_sids'], p['session']), (MOVED3D, [OLD3D], '示例App-美术'))
 

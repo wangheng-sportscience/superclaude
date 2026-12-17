@@ -118,9 +118,9 @@ def main():
     u = subprocess.run([sys.executable, BIN, 'agy-usage'], capture_output=True, text=True, timeout=60, env=os.environ)
     check('superclaude agy-usage 退出码 0 且写出缓存', u.returncode == 0 and paths.agy_usage_file().exists(), (u.returncode, u.stdout, u.stderr))
     now = time.time()
-    lines = [render.plain(x) for x in render.helper_lines(render.read_helper_limits(now), 36, now)]
+    lines = [render.plain(x) for x in render.claude_lower_lines(None, render.read_helper_limits(now, with_resets=True), 36, now)]
     joined = '\n'.join(lines)
-    check('任务栏 36 列画出 agy、Gem、3P 且保留 %', 'agy' in joined and 'Gem' in joined and '3P' in joined and '%' in joined, lines)
+    check('任务栏 36 列画出 Agy、Gem、3P 且保留 %', 'Agy' in joined and 'Gem' in joined and '3P' in joined and '%' in joined, lines)
 
     saved_usage = paths.agy_usage_file().read_text(encoding='utf-8')
     full_doc = json.loads(saved_usage)

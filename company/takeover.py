@@ -4,12 +4,11 @@ import json
 import os
 import re
 import sys
-import tempfile
 import time
 from pathlib import Path
 from typing import Optional
 
-from . import agy, agyrun, ext, mail, paths, render, resume, roster
+from . import agy, agyrun, ext, mail, paths, render, resume, roster, status
 
 HEARTBEAT_MAX_AGE = 120
 RUNNING_MAX_AGE = 120   # 后台接替超过这么久没结果，任务栏不再等它；进程还活着时要再两步确认才起第二个
@@ -34,19 +33,8 @@ def summarize_for_notice(code: int, msg: str) -> str:
 
 def write_result(target: str, code: int, msg: str, now: Optional[float] = None) -> None:
     now = time.time() if now is None else float(now)
-    out = result_file()
-    out.parent.mkdir(parents=True, exist_ok=True)
     doc = {'at': now, 'target': target, 'rc': code, 'summary': summarize_for_notice(code, msg), 'message': msg}
-    fd, tmp = tempfile.mkstemp(dir=str(out.parent), prefix='takeover-result.')
-    try:
-        with os.fdopen(fd, 'w', encoding='utf-8') as f:
-            json.dump(doc, f, ensure_ascii=False)
-            f.write('\n')
-        os.replace(tmp, str(out))
-    except BaseException:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
-        raise
+    roster._atomic_write(result_file(), json.dumps(doc, ensure_ascii=False) + '\n')
 
 
 def read_result() -> Optional[dict]:
@@ -119,7 +107,6 @@ def parse_args(args: list) -> dict:
     only = []
     force_bg = False
     dry_run = False
-    notify_tui = False
     i = 1
     while i < len(args):
         a = args[i]
@@ -130,7 +117,6 @@ def parse_args(args: list) -> dict:
             dry_run = True
             i += 1
         elif a == '--notify-tui':
-            notify_tui = True
             i += 1
         elif a == '--model':
             if i + 1 >= len(args) or not args[i + 1].strip():
@@ -147,14 +133,14 @@ def parse_args(args: list) -> dict:
                 raise ValueError('--only 缺部门名')
         else:
             raise ValueError('不认识的参数：%s' % a)
-    return {'target': target, 'model': model, 'only': only, 'force_bg': force_bg, 'dry_run': dry_run, 'notify_tui': notify_tui}
+    return {'target': target, 'model': model, 'only': only, 'force_bg': force_bg, 'dry_run': dry_run}
 
 
 def taskbar_alive(now: Optional[float] = None) -> bool:
     now = time.time() if now is None else float(now)
     hb = paths.cache_dir() / 'tui-heartbeat'
     try:
-        return now - hb.stat().st_mtime <= HEARTBEAT_MAX_AGE
+        return 0 <= now - hb.stat().st_mtime <= HEARTBEAT_MAX_AGE
     except OSError:
         return False
 
@@ -212,43 +198,45 @@ def _preflight_agy(model_override: Optional[str], now: float, dry_run: bool = Fa
     return not problems, problems, hints, use_model or ''
 
 
-def _plan_person(p: dict, target: str, rows: list, force_bg: bool) -> tuple:
-    if p.get('engine', 'Claude') == target:
-        return 'already', '已在 %s 上' % target
-    if target == 'Agy':
+def _plan_person(p: dict, target: str, by_sid, force_bg: bool, doc: dict) -> tuple:
+    want = roster.target_engine(doc, p)
+    if want != target:
+        return 'pinned', '固定在 %s 上' % want
+    if p.get('engine', 'Claude') == want:
+        return 'already', '已在 %s 上' % want
+    if want == 'Agy':
         sid = p.get('sid')
         if not sid:
             return 'switch', '还没有会话（直接按 Agy 建交接信）'
-        agent = resume._agent(rows, sid) or {}
-        if agent.get('status') in ('busy', 'waiting'):
-            return 'defer', '正在忙'
-        if agent.get('state') == 'working' and agent.get('pid') and not force_bg:   # 和 agyrun.align_unlocked 一个口径
-            return 'defer', '挂着后台任务'
-        if agent.get('pid') and agent.get('kind') != 'background':
-            return 'defer', '窗口开在别处停不掉'
-        return 'switch', '可立即切换'
+        s_map = by_sid if isinstance(by_sid, dict) else status._parse(by_sid)['by_sid']
+        why = agyrun.claude_switch_blocker(p, s_map.get(sid) or {}, force_bg=force_bg)
+        return ('defer', why) if why else ('switch', '可立即切换')
     if agyrun.is_busy(p['id']):
         return 'defer', '正在忙'
     return 'switch', '可立即切回 Claude'
 
 
-def _plan_idle_claude_staff(staff_list: list, rows: list) -> list:
-    planned = []
-    for s in staff_list:
-        if s.get('engine', 'Claude') != 'Claude' or not s.get('sid'):
-            continue
-        agent = resume._agent(rows, s['sid']) or {}
-        if agent.get('status') in ('busy', 'waiting') or agent.get('state') == 'working':
-            continue
-        if agent.get('pid') and agent.get('kind') == 'background' and agent.get('id'):
-            planned.append(s['id'])
-    return planned
+def _idle_claude_bg(s: Optional[dict], rows: list, doc: dict) -> Optional[dict]:
+    if not s or s.get('engine', 'Claude') != 'Claude' or not s.get('sid'):
+        return None
+    if roster.target_engine(doc, s) != 'Agy':
+        return None
+    agent = resume._agent(rows, s['sid']) or {}
+    if agent.get('status') in ('busy', 'waiting') or agent.get('state') == 'working':
+        return None
+    if agent.get('pid') and agent.get('kind') == 'background' and agent.get('id'):
+        return agent
+    return None
 
 
-def _stop_idle_claude_staff(staff_list: list, rows: list, force_bg: bool = False) -> list:
+def _plan_idle_claude_staff(staff_list: list, rows: list, doc: dict) -> list:
+    return [s['id'] for s in staff_list if _idle_claude_bg(s, rows, doc)]
+
+
+def _stop_idle_claude_staff(staff_list: list, rows: list, doc: dict, force_bg: bool = False) -> list:
     """开头那份快照里就不该停的人直接跳过；真要停的人才拿锁现查一次（不走 status.lock）。"""
-    from . import call, moved, status
-    planned = set(_plan_idle_claude_staff(staff_list, rows))
+    from . import call, moved
+    planned = set(_plan_idle_claude_staff(staff_list, rows, doc))
     stopped = []
     for s in staff_list:
         if s['id'] not in planned:
@@ -261,15 +249,12 @@ def _stop_idle_claude_staff(staff_list: list, rows: list, force_bg: bool = False
             try:
                 rows_now = ext.agents(True)
                 moved.adopt(roster.load(), status._parse(rows_now))
-                cur = roster.by_id(roster.load(), s['id'])
+                doc_now = roster.load()
+                cur = roster.by_id(doc_now, s['id'])
             except (ext.ExtError,) + roster.LOAD_ERRORS:
                 continue
-            if not cur or cur.get('engine', 'Claude') != 'Claude' or not cur.get('sid'):
-                continue
-            agent = resume._agent(rows_now, cur['sid']) or {}
-            if agent.get('status') in ('busy', 'waiting') or agent.get('state') == 'working':
-                continue
-            if agent.get('pid') and agent.get('kind') == 'background' and agent.get('id'):
+            agent = _idle_claude_bg(cur, rows_now, doc_now)
+            if agent:
                 if not force_bg:
                     name = agent.get('name') or cur.get('session') or cur['name']
                     if ext.attached(agent['id'], name, cur['sid']) is not False:
@@ -327,7 +312,7 @@ def _run_inner(args: list, now: float) -> tuple:
         lines.extend(hints)
 
     if not opts['dry_run']:
-        from . import moved, status
+        from . import moved
         try:
             moved.adopt(roster.load(), status.snapshot(max_age=0))
             doc = roster.load()
@@ -346,23 +331,6 @@ def _run_inner(args: list, now: float) -> tuple:
                or (p.get('role') == 'leader' and p.get('dept') in scope_depts)]
     staffs = [p for p in roster.people(doc) if p.get('role') == 'staff' and p.get('dept') in scope_depts]
 
-    planned_skip = []
-    for p in primary:
-        act, why = _plan_person(p, target, rows, opts['force_bg'])
-        tag = '切换' if act == 'switch' else '已就位' if act == 'already' else '暂不换'
-        lines.append('• %s（%s）：%s — %s' % (roster.title(p), p['id'], tag, why))
-        if act == 'defer':
-            planned_skip.append((p, why))
-
-    if opts['dry_run']:
-        if target == 'Agy':
-            would_stop = _plan_idle_claude_staff(staffs, rows)
-            lines.append('演练将停闲置员工旧 Claude 后台会话：%s' % ('、'.join(would_stop) if would_stop else '无'))
-        lines.append('（--dry-run 演练，未改花名册、未停任何会话）')
-        tail = ('这次没换的人：' + '、'.join('%s（%s：%s）' % (roster.title(p), p['id'], w) for p, w in planned_skip)) if planned_skip else '全部换完'
-        lines.append(tail)
-        return 0, '\n'.join(lines)
-
     def update_scope(d):
         if opts['only']:
             for dept in d.get('depts', ()):
@@ -373,13 +341,40 @@ def _run_inner(args: list, now: float) -> tuple:
             for dept in d.get('depts', ()):
                 dept.pop('engine', None)
 
-    roster.update(update_scope)
+    planned_doc = json.loads(json.dumps(doc))
+    update_scope(planned_doc)
+
+    by_sid = status._parse(rows)['by_sid']
+    planned_skip = []
+    for p in primary:
+        act, why = _plan_person(p, target, by_sid, opts['force_bg'], planned_doc)
+        if act == 'pinned':
+            continue
+        tag = '切换' if act == 'switch' else '已就位' if act == 'already' else '暂不换'
+        lines.append('• %s（%s）：%s — %s' % (roster.title(p), p['id'], tag, why))
+        if act == 'defer':
+            planned_skip.append((p, why))
+
+    if opts['dry_run']:
+        if target == 'Agy':
+            would_stop = _plan_idle_claude_staff(staffs, rows, planned_doc)
+            lines.append('演练将停闲置员工旧 Claude 后台会话：%s' % ('、'.join(would_stop) if would_stop else '无'))
+        lines.append('（--dry-run 演练，未改花名册、未停任何会话）')
+        pinned = [(p, roster.target_engine(planned_doc, p)) for p in primary + staffs if roster.target_engine(planned_doc, p) != target]
+        pin_tail = ('；钉住没动：' + '、'.join('%s（%s）' % (roster.title(p), eng) for p, eng in pinned)) if pinned else ''
+        tail = (('这次没换的人：' + '、'.join('%s（%s：%s）' % (roster.title(p), p['id'], w) for p, w in planned_skip)) if planned_skip else '全部换完') + pin_tail
+        lines.append(tail)
+        return 0, '\n'.join(lines)
+
+    doc = roster.update(update_scope)
     for p in primary + staffs:   # 目标改了：上一回「没切到 agy」的说明作废，还切不上的送信节拍会重写
-        if agyrun.read_state(p['id']).get('align_skip'):
+        if roster.target_engine(doc, p) == target and agyrun.read_state(p['id']).get('align_skip'):
             agyrun.update_state(p['id'], align_skip='')
 
     if target == 'Agy':
         for p in primary + staffs:   # 换回 Agy 就是放弃切回：「切回结果不明」的暂停、「没切回 Claude」的说明一起清掉
+            if roster.target_engine(doc, p) != 'Agy':
+                continue
             why = str(agyrun.read_state(p['id']).get('last_error') or '') if p.get('engine') == 'Agy' else ''
             if why == agyrun.SWITCHBACK_UNSURE:   # 清之前留一行：那次切回可能已起了新的 Claude 后台会话
                 job = re.search(r'后台编号 ([^\s，,（）()]+)', str(agyrun.read_state(p['id']).get('switchback_note') or ''))
@@ -392,29 +387,33 @@ def _run_inner(args: list, now: float) -> tuple:
                 agyrun.clear_pause(p['id'])
             elif why.startswith(agyrun.SKIPPED_BACK):
                 agyrun.update_state(p['id'], last_state='ok', last_error='')
-        stopped_staff = _stop_idle_claude_staff(staffs, rows, force_bg=opts['force_bg'])
+        stopped_staff = _stop_idle_claude_staff(staffs, rows, force_bg=opts['force_bg'], doc=doc)
         if stopped_staff:
             lines.append('已停闲置员工旧 Claude 后台会话：%s（等 leader call 时自动对齐）' % '、'.join(stopped_staff))
 
     not_switched = []
     targets_to_align = list(primary) + (staffs if target == 'Claude' else [])
     for p in targets_to_align:
+        want_p = roster.target_engine(doc, p)
+        if want_p != target:
+            continue
         try:
-            if target == 'Claude' and p.get('engine') == 'Agy':
+            if want_p == 'Claude' and p.get('engine') == 'Agy':
                 agyrun.clear_pause(p['id'])   # 再按 T 就是人看过了：清掉「切回结果不明」的暂停再试
             res, detail = agyrun.align_person(p['id'], force_bg=opts['force_bg'], model_override=explicit_model,
                                               now=now, wait_grace=True)
             if 'agy 状态没写进' in detail:
                 lines.append('• %s（%s）：%s' % (roster.title(p), p['id'], detail))
-            cur = roster.by_id(roster.load(), p['id'])
-            if cur and cur.get('engine', 'Claude') != target:
+            doc_cur = roster.load()
+            cur = roster.by_id(doc_cur, p['id'])
+            if cur and cur.get('engine', 'Claude') != roster.target_engine(doc_cur, cur):
                 not_switched.append((cur, detail))
         except Exception as e:
             not_switched.append((p, '对齐异常：%s' % e))
 
     mail.maybe_start(now)
-    if not_switched:
-        lines.append('这次没换的人：' + '、'.join('%s（%s：%s）' % (roster.title(p), p['id'], w) for p, w in not_switched))
-    else:
-        lines.append('全部换完')
+    pinned_now = [(p, roster.target_engine(doc, p)) for p in primary + staffs if roster.target_engine(doc, p) != target]
+    pin_now_tail = ('；钉住没动：' + '、'.join('%s（%s）' % (roster.title(p), eng) for p, eng in pinned_now)) if pinned_now else ''
+    tail = (('这次没换的人：' + '、'.join('%s（%s：%s）' % (roster.title(p), p['id'], w) for p, w in not_switched)) if not_switched else '全部换完') + pin_now_tail
+    lines.append(tail)
     return 0, '\n'.join(lines)

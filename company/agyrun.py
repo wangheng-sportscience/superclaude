@@ -34,7 +34,7 @@ TURN_LOG_TAIL_BYTES = 256 * 1024
 SWITCHBACK_UNSURE = '切回 Claude 起会话结果不明，等人看'
 DECIDE_DENIED = '拍板回话被拦，等人看'
 SKIPPED_BACK = '没切回 Claude：'   # 轮末切回被跳过时 last_error 的开头，后面是原因和「superclaude 重连 <编号> 再试」
-GRACE_BUSY_SKIP = 'agy 上一轮刚跑完还在收尾，稍后再试'
+GRACE_BUSY_SKIP = 'Agy 上一轮刚跑完还在收尾，稍后再试'
 
 
 def _lock_path(pid: str) -> Path:
@@ -71,8 +71,7 @@ def reconcile_out_file(pid: str) -> Path:
 
 
 @contextmanager
-def _state_lock(pid: str):
-    lp = paths.agy_state_dir(pid) / 'state.lock'
+def _file_lock(lp: Path):
     lp.parent.mkdir(parents=True, exist_ok=True)
     f = open(str(lp), 'a')
     try:
@@ -88,6 +87,10 @@ def _state_lock(pid: str):
         f.close()
 
 
+def _state_lock(pid: str):
+    return _file_lock(paths.agy_state_dir(pid) / 'state.lock')
+
+
 def read_state(pid: str) -> dict:
     try:
         doc = json.loads(_state_path(pid).read_text(encoding='utf-8'))
@@ -97,18 +100,7 @@ def read_state(pid: str) -> dict:
 
 
 def write_state(pid: str, data: dict) -> None:
-    p = _state_path(pid)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=str(p.parent), prefix='state.')
-    try:
-        with os.fdopen(fd, 'w', encoding='utf-8') as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
-            f.write('\n')
-        os.replace(tmp, str(p))
-    except BaseException:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
-        raise
+    roster._atomic_write(_state_path(pid), json.dumps(data, ensure_ascii=False, indent=2) + '\n')
 
 
 def mutate_state(person_id: str, fn) -> dict:
@@ -555,7 +547,7 @@ def reconcile_main(pid: str, handover_id: str) -> int:
     marker = {'rc': int(rc), 'out': str(out_f), 'handover_id': handover_id, 'msg': str(msg or '')}
     with _state_lock(pid):
         if read_state(pid).get('handover_id') == handover_id:
-            _atomic_write_text(reconcile_done_file(pid), json.dumps(marker, ensure_ascii=False) + '\n')
+            roster._atomic_write(reconcile_done_file(pid), json.dumps(marker, ensure_ascii=False) + '\n')
         else:
             out_f.unlink(missing_ok=True)
             task_f.unlink(missing_ok=True)
@@ -575,19 +567,6 @@ def _valid_ts(val) -> Optional[float]:
         return None
     f = float(val)
     return f if math.isfinite(f) and f > 0 else None
-
-
-def _atomic_write_text(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + '.')
-    try:
-        with os.fdopen(fd, 'w', encoding='utf-8') as f:
-            f.write(text)
-        os.replace(tmp, str(path))
-    except BaseException:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
-        raise
 
 
 def cleanup_reconcile_temp_files(pid: str, keep_hid: str = '') -> None:
@@ -624,10 +603,56 @@ def handover_rules_text(person: dict, full_path: Path, checklist: Path) -> str:
     )
 
 
-def clear_handover_state(pid: str) -> None:
+_HANDOVER_STEPS = {'wait_turn': (1, '读旧对话写清单'), 'reconciling': (2, 'DeepSeek 对账')}
+_handover_mail_cache = {}
+
+
+def _has_system_handover_mail(pid: str) -> bool:
+    from . import status
+    d = paths.mail_dir(pid)
+    d_key = status._stat_key(d)
+    if d_key is None:
+        return False
+    doing = d / 'doing'
+    key = (d, d_key, status._stat_key(doing))
+    if _handover_mail_cache.get(pid, (None,))[0] == key:
+        return _handover_mail_cache[pid][1]
+    hit = False
+    for folder in (d, doing):
+        for f in folder.glob('*.json') if folder.is_dir() else ():
+            try:
+                m = json.loads(f.read_text(encoding='utf-8'))
+                if isinstance(m, dict) and m.get('kind') == 'handover' and m.get('from') == '系统交接':
+                    hit = True
+                    break
+            except (OSError, ValueError, RecursionError):
+                pass
+        if hit:
+            break
+    _handover_mail_cache[pid] = (key, hit)
+    return hit
+
+
+def handover_progress(pid: str, now: Optional[float] = None, st: Optional[dict] = None) -> Optional[tuple]:
+    """只读返回 (第几步, 共3步, 步骤名, 已过秒数)；不在 Claude→Agy 交接中或超 HANDOVER_MAX_AGE 返回 None。"""
+    st = read_state(pid) if st is None else st
+    stage = st.get('handover_stage')
+    if stage not in (None, '') and stage not in _HANDOVER_STEPS:
+        return None
+    h_at = _valid_ts(st.get('handover_at'))
+    now_ts = time.time() if now is None else float(now)
+    if h_at is None or now_ts - h_at > HANDOVER_MAX_AGE or h_at - now_ts > 60:
+        return None
+    elapsed = int(max(0.0, now_ts - h_at))
+    if stage in _HANDOVER_STEPS:
+        return _HANDOVER_STEPS[stage][0], 3, _HANDOVER_STEPS[stage][1], elapsed
+    return (3, 3, '补漏', elapsed) if _has_system_handover_mail(pid) else None
+
+
+def clear_handover_state(pid: str, keep_at: bool = False) -> None:
     reconcile_done_file(pid).unlink(missing_ok=True)
-    update_state(pid, handover_stage='', handover_id='', handover_at=0.0,
-                 reconcile_started_at=0.0, reconcile_wall_at=0.0, reconcile_pid=0, checklist_reminded=False)
+    update_state(pid, handover_stage='', handover_id='', reconcile_started_at=0.0,
+                 **({} if keep_at else {'handover_at': 0.0}))
 
 
 def _finish_reconcile_ok(pid: str, report_body: str, now_ts: float) -> None:
@@ -641,7 +666,7 @@ def _finish_reconcile_ok(pid: str, report_body: str, now_ts: float) -> None:
         % (lead, report_body, reconcile_out_file(pid), checklist_file(pid))
     )
     mail.enqueue(pid, text, sender='系统交接', kind='handover', now=now_ts, prepend=True)
-    clear_handover_state(pid)
+    clear_handover_state(pid, keep_at=True)
 
 
 def _finish_reconcile_failed(pid: str, reason: str, now_ts: float) -> None:
@@ -651,7 +676,7 @@ def _finish_reconcile_failed(pid: str, reason: str, now_ts: float) -> None:
         % (reason, prev_full_file(pid), paths.post_file(pid), checklist_file(pid))
     )
     mail.enqueue(pid, text, sender='系统交接', kind='handover', now=now_ts, prepend=True)
-    clear_handover_state(pid)
+    clear_handover_state(pid, keep_at=True)
 
 
 def start_reconcile(pid: str, now: Optional[float] = None) -> bool:
@@ -685,14 +710,12 @@ def start_reconcile(pid: str, now: Optional[float] = None) -> bool:
         _finish_reconcile_failed(pid, '写入对账任务单失败：%s' % e, now_ts)
         return False
     h_at = _valid_ts(st.get('handover_at')) or now_ts
-    update_state(pid, handover_stage='reconciling', handover_id=hid, handover_at=h_at,
-                 reconcile_started_at=now_ts, reconcile_wall_at=time.time(), reconcile_pid=0)
+    update_state(pid, handover_stage='reconciling', handover_id=hid, handover_at=h_at, reconcile_started_at=now_ts)
     rpid = launch_reconcile_worker(pid, hid)
     if not rpid:
         task_f.unlink(missing_ok=True)
         _finish_reconcile_failed(pid, '后台启动 agy-reconcile 对账进程失败', now_ts)
         return False
-    update_state(pid, reconcile_pid=(rpid if type(rpid) is int else 0))
     return True
 
 
@@ -703,7 +726,10 @@ def advance_handover(pid: str, now: Optional[float] = None) -> str:
     st = read_state(pid)
     raw_stage = st.get('handover_stage')
     if not raw_stage:
-        if (raw_stage is not None and not isinstance(raw_stage, str)) or st.get('handover_id') or reconcile_done_file(pid).exists():
+        h_at = _valid_ts(st.get('handover_at'))
+        if ((raw_stage is not None and not isinstance(raw_stage, str)) or st.get('handover_id')
+                or reconcile_done_file(pid).exists() or (bool(st.get('handover_at')) and h_at is None)
+                or (h_at is not None and (now_ts - h_at > HANDOVER_MAX_AGE or h_at - now_ts > 60 or not _has_system_handover_mail(pid)))):
             clear_handover_state(pid)
         return ''
     if not isinstance(raw_stage, str) or raw_stage not in ('wait_turn', 'reconciling'):
@@ -748,7 +774,7 @@ def advance_handover(pid: str, now: Optional[float] = None) -> str:
                 out_p.unlink(missing_ok=True)
             if rc == 0 and body and not body.startswith('【没成】'):
                 try:
-                    _atomic_write_text(reconcile_out_file(pid), body + '\n')
+                    roster._atomic_write(reconcile_out_file(pid), body + '\n')
                 except OSError:
                     pass
                 _finish_reconcile_ok(pid, body, now_ts)
@@ -774,7 +800,7 @@ def tail_text(pid: str, limit: int = 30) -> tuple:
     if p.get('engine') == 'Agy':
         sdir = paths.agy_state_dir(pid)
         if not (sdir / 'turns.log').exists() and not (sdir / 'turns.log.1').exists():
-            return 0, '「%s」还没有 agy 轮转日志。' % roster.title(p)
+            return 0, '「%s」还没有 Agy 轮转日志。' % roster.title(p)
         lines = read_turn_log_tail(pid, limit)
         return 0, '\n'.join(lines)
     if not p.get('sid'):
@@ -783,12 +809,66 @@ def tail_text(pid: str, limit: int = 30) -> tuple:
     return 0, ('\n\n'.join(turns) if turns else '「%s」还没有可读的对话正文记录。' % roster.title(p))
 
 
-def mark_decision_refs(refs, delivered: bool, failed: bool = False, ref_ts: Optional[dict] = None) -> None:
+def pending_decision_marks_file() -> Path:
+    return paths.cache_dir() / 'pending-decision-marks.json'
+
+
+def _save_pending_decision_marks(entries: dict) -> None:
+    p = pending_decision_marks_file()
+    try:
+        if not entries:
+            p.unlink(missing_ok=True)
+            return
+        roster._atomic_write(p, json.dumps(entries, ensure_ascii=False) + '\n')
+    except OSError:
+        pass
+
+
+def _push_decisions(pairs) -> None:
     from . import decide
-    if not isinstance(refs, (list, tuple)):
+    for item, path in pairs:
+        try:
+            decide._push(item, path)
+        except Exception:
+            pass
+
+
+def flush_pending_decision_marks(now: Optional[float] = None) -> None:
+    from . import mail
+    p = pending_decision_marks_file()
+    if not p.exists():
         return
+    to_push = []
+    try:
+        with _file_lock(paths.cache_dir() / 'pending-decision-marks.lock'):
+            if not p.exists():
+                return
+            entries = json.loads(p.read_text(encoding='utf-8'))
+            if not isinstance(entries, dict) or not entries:
+                _save_pending_decision_marks({})
+                return
+            remain = {}
+            for item_id, rec in list(entries.items()):
+                if not isinstance(rec, dict):
+                    continue
+                rt = {item_id: rec['ts']} if rec.get('ts') is not None else None
+                if mark_decision_refs([item_id], delivered=bool(rec.get('delivered')),
+                                      failed=bool(rec.get('failed')), ref_ts=rt, _to_push=to_push):
+                    remain[item_id] = rec
+            _save_pending_decision_marks(remain)
+    except (OSError, ValueError) as e:
+        mail._log_throttled(p, '补标待写拍板事项失败：%s' % e, time.time() if now is None else float(now))
+    _push_decisions(to_push)
+
+
+def mark_decision_refs(refs, delivered: bool, failed: bool = False,
+                       ref_ts: Optional[dict] = None, _to_push: Optional[list] = None) -> list:
+    """更新拍板事项的已送达/失败标记；单件写盘遇 OSError 只记日志并记待补标，不往外抛。"""
+    from . import decide, mail
+    if not isinstance(refs, (list, tuple)):
+        return []
     rt = ref_ts if isinstance(ref_ts, dict) else {}
-    written = []
+    written, missed = [], []
     for item_id in refs:
         try:
             path = decide._item_path(item_id)
@@ -807,20 +887,56 @@ def mark_decision_refs(refs, delivered: bool, failed: bool = False, ref_ts: Opti
             if item.get('delivered'):
                 continue
             item['tries'] = item.get('tries', 0) + decide.MAX_TRIES
-        decide._write(path, item)
+        try:
+            decide._write(path, item)
+        except OSError as e:
+            mail._append_failed_log('[%s] 拍板事项 %s 写送达标记失败：%s — 路径：%s\n' % (
+                time.strftime('%m-%d %H:%M:%S'), item_id, e, path))
+            missed.append(item_id)
+            continue
         written.append((item, path))
+    if missed and _to_push is None:
+        try:
+            with _file_lock(paths.cache_dir() / 'pending-decision-marks.lock'):
+                try:
+                    cur = json.loads(pending_decision_marks_file().read_text(encoding='utf-8'))
+                except (OSError, ValueError):
+                    cur = {}
+                cur = cur if isinstance(cur, dict) else {}
+                for item_id in missed:
+                    cur[item_id] = {'delivered': bool(delivered), 'failed': bool(failed), 'ts': rt.get(item_id)}
+                _save_pending_decision_marks(cur)
+        except OSError:
+            pass
     if delivered:
-        for item, path in written:
-            try:
-                decide._push(item, path)
-            except Exception:
-                pass
+        if _to_push is not None:
+            _to_push.extend(written)
+        else:
+            _push_decisions(written)
+    return missed
+
+
+def claude_switch_blocker(p: dict, s: dict, force_bg: bool = False) -> Optional[str]:
+    """切往 Agy 前检查旧 Claude 会话是否可以现在切换；能切返回 None，否则返回暂不切换原因。"""
+    if s.get('status') in ('busy', 'waiting'):
+        return '正在忙'
+    if s.get('state') == 'working' and s.get('alive') and not force_bg:   # 没有进程的 working 是残留，和 status.py 一个口径
+        return '挂着后台任务'
+    if s.get('alive') and s.get('kind') != 'background':
+        return '窗口开在别处停不掉'
+    if s.get('alive') and s.get('job'):
+        att = ext.attached(s['job'], s.get('name') or p.get('session') or p['name'], p.get('sid'))
+        if att is None:
+            return '查不到有没有人接着'
+        if att:
+            return '有人接着'
+    return None
 
 
 def align_unlocked(pid: str, force_bg: bool = False, model_override: Optional[str] = None,
                    now=None, from_run_loop: bool = False, wait_grace: bool = False) -> tuple:
     """调用方已拿好该人员派活锁时执行对齐。返回 ('aligned'|'noop'|'skip'|'fail', 说明)。"""
-    from . import handoff, mail, moved, resume, status
+    from . import handoff, mail, moved, status
     now = time.time() if now is None else float(now)
     try:
         doc = roster.load()
@@ -845,25 +961,22 @@ def align_unlocked(pid: str, force_bg: bool = False, model_override: Optional[st
     if want == 'Agy':
         sid = p.get('sid')
         if sid:
-            try:
-                rows = ext.agents(True)
-            except ext.ExtError as e:
-                return 'skip', '查不到 Claude 会话状态：%s' % e
-            agent = resume._agent(rows, sid) or {}
-            if agent.get('status') in ('busy', 'waiting'):
-                return 'skip', '正在忙'
-            if agent.get('state') == 'working' and agent.get('pid') and not force_bg:   # 没有进程的 working 是残留，和 status.py 一个口径
-                return 'skip', '挂着后台任务'
-            if agent.get('pid') and agent.get('kind') != 'background':
-                return 'skip', '窗口开在别处停不掉'
-            if agent.get('pid') and agent.get('id'):
-                att = ext.attached(agent['id'], agent.get('name') or p.get('session') or p['name'], sid)
-                if att is None:
-                    return 'skip', '查不到有没有人接着'
-                if att:
-                    return 'skip', '有人接着'
+            if snap0.get('stale'):
+                if 'error' in snap0:
+                    return 'skip', '查不到 Claude 会话状态：%s' % snap0['error']
                 try:
-                    ext.stop(agent['id'])
+                    by_sid = status._parse(ext.agents(True))['by_sid']
+                except ext.ExtError as e:
+                    return 'skip', '查不到 Claude 会话状态：%s' % e
+            else:
+                by_sid = snap0['by_sid']
+            s = by_sid.get(sid) or {}
+            why = claude_switch_blocker(p, s, force_bg=force_bg)
+            if why:
+                return 'skip', why
+            if s.get('alive') and s.get('job'):
+                try:
+                    ext.stop(s['job'])
                 except ext.ExtError as e:
                     return 'skip', '旧后台会话停不掉：%s' % e
         tail_file = write_prev_tail(pid, sid, old_engine='Claude')
@@ -874,8 +987,7 @@ def align_unlocked(pid: str, force_bg: bool = False, model_override: Optional[st
         hid = new_handover_id() if has_full else ''
         try:
             update_state(pid, handover_stage='wait_turn' if has_full else '', handover_id=hid,
-                         handover_at=now if has_full else 0.0,
-                         reconcile_started_at=0.0, reconcile_pid=0, checklist_reminded=False)
+                         handover_at=now if has_full else 0.0, reconcile_started_at=0.0)
         except OSError:
             pass
         prepare_handover_files(pid)
@@ -899,7 +1011,7 @@ def align_unlocked(pid: str, force_bg: bool = False, model_override: Optional[st
                 if staffs:
                     items = []
                     for s in staffs:
-                        rep = posts.latest_report(s['id'])
+                        rep = posts.latest_report(s['id'], with_body=False)
                         items.append('%s（%s，最新汇报：%s）' % (s['name'], s['id'], rep['path'].name if rep else '无'))
                     greet += '\n本部门在岗员工：' + '；'.join(items)
             mail.purge_residual(pid)
@@ -929,7 +1041,7 @@ def align_unlocked(pid: str, force_bg: bool = False, model_override: Optional[st
             update_state(pid, align_skip='', failures=0, paused=False, last_state='ok', last_error='',
                          handover_stage='wait_turn' if has_full else '', handover_id=hid,
                          handover_at=now if has_full else 0.0,
-                         reconcile_started_at=0.0, reconcile_pid=0, checklist_reminded=False, handoff_after_turn=False,
+                         reconcile_started_at=0.0, handoff_after_turn=False,
                          last_turn_at=0.0, last_turn_sid='')
             note = ''
         except OSError as e:
@@ -937,17 +1049,17 @@ def align_unlocked(pid: str, force_bg: bool = False, model_override: Optional[st
         return 'aligned', '已切到 Agy（模型 %s）%s' % (use_model, note)
 
     if not from_run_loop and is_busy(pid):
-        return 'skip', 'agy 正在忙，等当前这一轮跑完再换'
+        return 'skip', 'Agy 正在忙，等当前这一轮跑完再换'
     st0 = read_state(pid)
     if st0.get('paused') and st0.get('last_error') == SWITCHBACK_UNSURE:
         return 'skip', '%s（superclaude 重连 %s 或按 T 再试）' % (SWITCHBACK_UNSURE, pid)
     if not from_run_loop and p.get('sid'):
-        busy_state = check_agy_conversation_busy(pid, p['sid'], now=now, wait_grace=wait_grace)
+        busy_state = check_agy_conversation_busy(pid, p['sid'], wait_grace=wait_grace)
         if busy_state:
             if busy_state == 'grace':
                 return 'skip', GRACE_BUSY_SKIP
-            why = ('这个 agy 会话正在别处打开着，先关掉那边再换' if busy_state == 'active'
-                   else '查不准这个 agy 会话是不是在别处开着，暂不切换')
+            why = ('这个 Agy 会话正在别处打开着，先关掉那边再换' if busy_state == 'active'
+                   else '查不准这个 Agy 会话是不是在别处开着，暂不切换')
             if not st0.get('paused'):
                 try:
                     update_state(pid, last_state='error', last_error=SKIPPED_BACK + '%s，superclaude 重连 %s 再试' % (why, pid))
@@ -964,7 +1076,7 @@ def align_unlocked(pid: str, force_bg: bool = False, model_override: Optional[st
         return 'fail', msg_h
     reconcile_done_file(pid).unlink(missing_ok=True)
     update_state(pid, align_skip='', handoff_after_turn=False, handover_stage='', handover_id='',
-                 handover_at=0.0, reconcile_started_at=0.0, reconcile_pid=0, checklist_reminded=False)
+                 handover_at=0.0, reconcile_started_at=0.0)
     return 'aligned', msg_h
 
 
@@ -1245,9 +1357,12 @@ def run_loop(pid: str, now=None) -> int:
                     if refs:
                         mark_decision_refs(refs, delivered=True, ref_ts=ref_ts)
                     refs_delivered = True
+                    st_prev = read_state(pid)
+                    done_kw = ({'handover_at': 0.0} if not st_prev.get('handover_stage')
+                               and mdoc.get('kind') == 'handover' and mdoc.get('from') == '系统交接' else {})
                     update_state(pid, failures=0, paused=False, last_state='ok', last_error='',
-                                 quota_reset=None, quota_bucket='', last_turn_at=t_end, last_turn_sid=end_sid)
-                    if read_state(pid).get('handover_stage') == 'wait_turn':
+                                 quota_reset=None, quota_bucket='', last_turn_at=t_end, last_turn_sid=end_sid, **done_kw)
+                    if st_prev.get('handover_stage') == 'wait_turn':
                         start_reconcile(pid, now=t_now)
                 elif denied:
                     names = [str(a.get('action') or a) if isinstance(a, dict) else str(a)
@@ -1377,7 +1492,7 @@ ACTIVE_GRACE = 20.0          # 等到后台那一轮放锁后，它的会话还�
 ACTIVE_RETRY_INTERVAL = 1.0
 
 
-def check_agy_conversation_busy(pid: str, sid: str, now: Optional[float] = None, wait_grace: bool = False) -> str:
+def check_agy_conversation_busy(pid: str, sid: str, wait_grace: bool = False) -> str:
     """A3 活跃会话检查：返回 ''（空闲可操作）/ 'active'（在别处开着）/ 'uncertain'（查不准）/ 'grace'（刚跑完不阻塞跳过）。
     命中 active 且上一轮结束距今不到 30 秒时：wait_grace=False 立即返回 'grace'；wait_grace=True 隔 1s 复查最多等 20s。"""
     convs = ext.agy_active_conversations()
@@ -1405,7 +1520,7 @@ def check_agy_conversation_busy(pid: str, sid: str, now: Optional[float] = None,
 
 
 def _wait_for_run_lock(pid: str, person: dict, run_lock) -> None:
-    print('「%s」正在后台跑这一轮，下面是实时日志；这一轮一结束就自动打开 agy 界面（退出 agy 后自动回到这里）。'
+    print('「%s」正在后台跑这一轮，下面是实时日志；这一轮一结束就自动打开 Agy 界面（退出 Agy 后自动回到这里）。'
           % roster.title(person), flush=True)
     tlog = paths.agy_state_dir(pid) / 'turns.log'
     decoder = codecs.getincrementaldecoder('utf-8')('replace')
@@ -1462,14 +1577,17 @@ def open_interactive(pid: str, force: bool = False, wait: bool = False) -> int:
     if person and person.get('role') != 'helper' and roster.target_engine(doc, person) == 'Agy' and person.get('engine') != 'Agy':
         st_a, why_a = align_person(pid)
         if st_a in ('skip', 'fail'):
-            return _refuse_open(pid, '暂无法切到 agy：%s' % why_a)
-        doc = roster.load()
+            return _refuse_open(pid, '暂无法切到 Agy：%s' % why_a)
+        try:
+            doc = roster.load()
+        except roster.LOAD_ERRORS as e:
+            return _refuse_open(pid, str(e))
         person = roster.by_id(doc, pid)
     if not person:   # 编号不对：不给它建状态目录
         print('花名册里没有编号「%s」。' % pid)
         return OPEN_REFUSED
     if person.get('engine') != 'Agy':
-        return _refuse_open(pid, '这个人现在不在 agy 上。')
+        return _refuse_open(pid, '这个人现在不在 Agy 上。')
     lp = _lock_path(pid)
     lp.parent.mkdir(parents=True, exist_ok=True)
     with open(str(lp), 'a') as run_lock:
@@ -1493,17 +1611,17 @@ def open_interactive(pid: str, force: bool = False, wait: bool = False) -> int:
                 print('花名册里没有编号「%s」。' % pid)
                 return OPEN_REFUSED
             if person.get('engine') != 'Agy':
-                return _refuse_open(pid, '这个人现在不在 agy 上。')
+                return _refuse_open(pid, '这个人现在不在 Agy 上。')
         if person.get('sid') and not force:
-            give_up = time.time() + (ACTIVE_GRACE if waited else 0)
+            give_up = time.monotonic() + (ACTIVE_GRACE if waited else 0)
             told = False
             try:
                 while True:
                     convs = ext.agy_active_conversations()
-                    if (convs is not None and person['sid'].lower() not in convs) or time.time() >= give_up:
+                    if (convs is not None and person['sid'].lower() not in convs) or time.monotonic() >= give_up:
                         break
                     if not told:
-                        print('这一轮跑完了，等 agy 把会话收尾，马上打开界面……', flush=True)
+                        print('这一轮跑完了，等 Agy 把会话收尾，马上打开界面……', flush=True)
                         told = True
                     time.sleep(ACTIVE_RETRY_INTERVAL)   # 刚等完后台那一轮：多半是它自己还没收尾，不是在手机/网页上开着
             except KeyboardInterrupt:
@@ -1534,7 +1652,7 @@ def open_interactive(pid: str, force: bool = False, wait: bool = False) -> int:
                 got_text = [False]
                 init_res = {}
                 if h_pair:
-                    print('正在跑交接第一轮（读岗位文件、写接手清单），跑完自动打开 agy 界面（退出 agy 后自动回到这里）', flush=True)
+                    print('正在跑交接第一轮（读岗位文件、写接手清单），跑完自动打开 Agy 界面（退出 Agy 后自动回到这里）', flush=True)
                     stamp = time.strftime('%m-%d %H:%M:%S', time.localtime())
                     _append_turn_log(pid, '\n=== [%s] 收信（来自 %s）===\n%s\n' % (
                         stamp, h_pair[1].get('from', ''), h_pair[1].get('text', '')))
@@ -1592,12 +1710,15 @@ def open_interactive(pid: str, force: bool = False, wait: bool = False) -> int:
                     _append_turn_log(pid, '\n--- 结果 status=%s rc=%d ---\n' % (init_res.get('status'), rc_init))
                 sid = got_sid[0]
                 if not sid:
-                    return _refuse_open(pid, '未能初始化 agy 会话 ID。')
+                    return _refuse_open(pid, '未能初始化 Agy 会话 ID。')
                 roster.update(lambda d: roster.set_agy_sid(d, pid, sid))
                 if (h_pair and rc_init == 0 and not to_init
                         and init_res.get('status') == 'SUCCESS' and not (init_res.get('denied_actions') or [])):
-                    if mail.move_mail(h_pair[0], 'done') and read_state(pid).get('handover_stage') == 'wait_turn':
-                        start_reconcile(pid)
+                    if mail.move_mail(h_pair[0], 'done'):
+                        if read_state(pid).get('handover_stage') == 'wait_turn':
+                            start_reconcile(pid)
+                        elif h_pair[1].get('from') == '系统交接':
+                            update_state(pid, handover_at=0.0)
             try:
                 inter_rc = ext.agy_interactive(cwd, use_model, sid)
             except KeyboardInterrupt:
@@ -1606,8 +1727,8 @@ def open_interactive(pid: str, force: bool = False, wait: bool = False) -> int:
                 inter_rc = 0
             if inter_rc != 0:
                 prev_err = str(st_open.get('last_error') or '').strip()
-                why_tail = '；此前状态：%s' % prev_err if prev_err else '，可能会话已不存在或 agy 启动异常'
-                fail_note = 'agy 交互界面异常退出（退出码 %d%s）。' % (inter_rc, why_tail)
+                why_tail = '；此前状态：%s' % prev_err if prev_err else '，可能会话已不存在或 Agy 启动异常'
+                fail_note = 'Agy 交互界面异常退出（退出码 %d%s）。' % (inter_rc, why_tail)
                 if note:
                     fail_note = note + '\n' + fail_note
                 print(fail_note)
@@ -1641,12 +1762,21 @@ def open_interactive(pid: str, force: bool = False, wait: bool = False) -> int:
             mail.maybe_start()
 
 
+def _fmt_handover_short(hp: tuple) -> str:
+    step, total, _, sec = hp
+    return '交接 %d/%d · %s' % (step, total, ('%ds' % sec) if sec < 60 else ('%dm' % (sec // 60)))
+
+
 def status_of(person: dict, report) -> tuple:
     """agy 岗位人员在任务栏上的 (cat, text)。"""
     pid = person['id']
-    if is_busy(pid):
-        return 'busy', '在忙'
-    st = read_state(pid)
+    busy = is_busy(pid)
+    raw_st = paths.cached_json(_state_path(pid))
+    st = dict(raw_st) if isinstance(raw_st, dict) else {}
+    now_ts = time.time()
+    hp = handover_progress(pid, now=now_ts, st=st)
+    if busy:
+        return ('busy', _fmt_handover_short(hp)) if hp else ('busy', '在忙')
     if st.get('paused') and st.get('last_error') in (SWITCHBACK_UNSURE, DECIDE_DENIED):
         return 'hot', st['last_error']
     if st.get('paused') or int(st.get('failures') or 0) >= 2:
@@ -1654,7 +1784,6 @@ def status_of(person: dict, report) -> tuple:
     if st.get('last_state') == 'quota':
         rst = st.get('quota_reset')
         try:
-            now_ts = time.time()
             rst_f = float(rst) if rst else 0.0
             if rst and now_ts <= rst_f and quota_hold(st, min(now_ts, rst_f - 1e-6), pid=pid, person=person):
                 now_tm, rst_tm = time.localtime(now_ts), time.localtime(rst_f)
@@ -1662,6 +1791,8 @@ def status_of(person: dict, report) -> tuple:
                 return 'quota', '额度用完 ' + time.strftime('%H:%M' if same_day else '%m-%d %H:%M', rst_tm)
         except (TypeError, ValueError, OverflowError, OSError):
             pass
+    if hp:
+        return 'busy', _fmt_handover_short(hp)
     if st.get('last_state') == 'uncertain' and st.get('last_error'):   # 固定话术，整句给（窄了 render 自己截）
         return 'hot', str(st['last_error'])
     if st.get('last_state') == 'error' and str(st.get('last_error') or '').startswith(SKIPPED_BACK):
@@ -1669,20 +1800,7 @@ def status_of(person: dict, report) -> tuple:
         return 'hot', ('没切回Claude·重连%s' if len(pid) <= 8 else '没切回·重连%s') % pid
     if st.get('last_state') in ('denied', 'error', 'throttled') and st.get('last_error'):
         return 'hot', str(st['last_error'])[:14]
-    if time.time() < float(st.get('throttled_until') or 0):   # 互发冷却期内，中间成功跑一轮也照样挂着
+    if now_ts < float(st.get('throttled_until') or 0):   # 互发冷却期内，中间成功跑一轮也照样挂着
         return 'hot', '互发过密，等人看'
-    at = person.get('expect_at')
     from . import status
-    if isinstance(at, (int, float)) and (not report or report['mtime'] < at) and time.time() - at > status._grace():
-        return 'hot', '没交汇报'
-    if report:
-        if not report.get('ok'):
-            return 'hot', '汇报格式不对'
-        rstate = report.get('state')
-        if rstate == '卡住了':
-            return 'hot', rstate
-        if rstate in ('等回答', '等验收'):
-            return 'wait', rstate
-        if rstate == '做完了':
-            return 'report', rstate
-    return ('idle', '空闲') if person.get('sid') else ('none', '没有会话')
+    return status.report_status(person, report, now_ts) or (('idle', '空闲') if person.get('sid') else ('none', '没有会话'))

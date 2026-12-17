@@ -4,7 +4,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from . import paths, roster
+from . import paths, roster, status
 
 STATES = ('做完了', '等回答', '等验收', '卡住了')
 SECTIONS = ('负责什么', '不负责什么', '现状', '下一步', '踩过的坑', '关键文件', '量具和命令')
@@ -90,21 +90,50 @@ def _order(p: Path):
     return (stamp.ljust(15, '0'), int(tail) if tail and tail.isdigit() else 1, tail or '')
 
 
-def latest_report(pid: str) -> Optional[dict]:
+_rep_cache = {}   # pid -> (目录路径, 目录 stat, [(文件, stat)...], 是否含正文, 结果或 None)
+
+
+def _first_nonblank_line(p: Path) -> str:
+    with open(str(p), 'r', encoding='utf-8', errors='replace') as f:
+        for i, raw in enumerate(f):
+            s = (raw.lstrip('\ufeff') if i == 0 else raw).lstrip()
+            if s:
+                return s.rstrip('\r\n')
+    return ''
+
+
+def latest_report(pid: str, with_body: bool = True) -> Optional[dict]:
     d = paths.reports_dir(pid)
-    files = sorted((p for p in d.glob('*.md') if _REPORT_NAME.fullmatch(p.name) and p.is_file()), key=_order) if d.is_dir() else []
+    d_key = status._stat_key(d)
+    if d_key is None or not d.is_dir():
+        return None
+    hit = _rep_cache.get(pid)
+    if (hit and hit[:2] == (str(d), d_key) and (hit[3] or not with_body or hit[4] is None)
+            and all(status._stat_key(fp) == fk for fp, fk in hit[2])):
+        if hit[4] is None:
+            return None
+        return dict(hit[4]) if with_body else dict(hit[4], body='')
+    files = sorted((p for p in d.glob('*.md') if _REPORT_NAME.fullmatch(p.name) and p.is_file()), key=_order)
+    checked = []
     for p in reversed(files):
         try:
-            text = p.read_text(encoding='utf-8', errors='replace')
-            mtime = p.stat().st_mtime
+            st = p.stat()
+            if with_body:
+                text = p.read_text(encoding='utf-8', errors='replace')
+                lines = text.lstrip('\ufeff').lstrip().split('\n', 1)  # 汇报内容不可控，空文件也不能抛
+                first_raw, body = lines[0], (lines[1] if len(lines) > 1 else '')
+            else:
+                first_raw, body = _first_nonblank_line(p), ''
         except OSError:  # 读的瞬间被删了，当它不存在
             continue
-        lines = text.lstrip('\ufeff').lstrip().split('\n', 1)  # 汇报内容不可控，空文件也不能抛
-        first = _DECOR.sub('', lines[0])
+        checked.append((p, (st.st_mtime_ns, st.st_size)))
+        first = _DECOR.sub('', first_raw)
         ok = first in STATES
         tail = _REPORT_NAME.fullmatch(p.name).group(2)
         if not ok and tail and not tail.isdigit():   # 带说明的文件名、第一行又不是状态：附件，接着往前找
             continue
-        return {'path': p, 'mtime': mtime, 'state': first if ok else None, 'ok': ok,
-                'body': lines[1] if len(lines) > 1 else ''}
+        res = {'path': p, 'mtime': st.st_mtime, 'state': first if ok else None, 'ok': ok, 'body': body}
+        _rep_cache[pid] = (str(d), d_key, checked, bool(with_body), res)
+        return dict(res)
+    _rep_cache[pid] = (str(d), d_key, checked, True, None)
     return None
