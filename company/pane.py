@@ -419,37 +419,55 @@ def _attach(pid, argv, sid0=_READ):
     return _run_child(argv, _sid_watch(pid, sid0))
 
 
+_EMPTY_SNAP = {'by_sid': {}, 'all': [], 'assists': [], 'helpers': [], 'stale': False}
+
+
 def _screen(pid, fresh=False, size=None):
     """(标题, 说明行, 命令, up, sid)，up 见 plan，sid 是算命令时用的会话 ID；pid 不在花名册时命令为 None。
-    平时重画用 4 秒的状态缓存（十几个对话位各自每 4 秒重画）；fresh 是按回车那一下，现查。"""
+    平时重画用 4 秒的状态缓存（十几个对话位各自每 4 秒重画）；fresh 是按回车那一下，现查。
+    当前与目标引擎都是 Agy 的正式岗位完全不用 Claude 快照，直接跳过 claude agents 与 moved.adopt。"""
     if pid == '_outside':
         lines, argv, up = plan_outside(size)
         return '等你的事', lines, argv, up, None
-    snap = status.snapshot(0 if fresh else status.CACHE_TTL)
     try:   # 花名册这一步出的任何错都算花名册的；读状态、汇报出的错另说
         doc = roster.load()
         p = roster.by_id(doc, pid)
-        if fresh and p and p.get('role') != 'helper' and p.get('engine', 'Claude') == 'Claude' and snap.get('stale'):
-            return ('状态未知：%s' % roster.title(p),
-                    ['现在查不到 Claude 会话状态，没有接进、恢复或新开。请稍后再试。'], None, False, None)
-        # 按回车那一刻先认领：刚在别的窗口按了 ← 的会话，任务栏还没来得及认，不能拿旧 ID 去恢复出一份分叉。
-        # 认没认到都重读：任务栏可能正好抢先认领了（这边返回空）、写也可能失败，都要按磁盘上最新的花名册定
-        align_err = None
-        if fresh:
-            moved.adopt(doc, snap)
-            doc = roster.load()
-            p = roster.by_id(doc, pid)
-            if p and p.get('role') != 'helper' and roster.target_engine(doc, p) != p.get('engine', 'Claude'):
-                res, detail = agyrun.align_person(pid, wait_grace=True)
-                if res in ('skip', 'fail'):
-                    align_err = detail
-                snap = status.snapshot(0)
-                doc = roster.load()
-                p = roster.by_id(doc, pid)
+        pure_agy = bool(p and p.get('role') != 'helper'
+                        and p.get('engine') == 'Agy' and roster.target_engine(doc, p) == 'Agy')
     except roster.RosterError:
         raise
     except roster.LOAD_ERRORS as e:
         raise roster.RosterError('花名册读不了：%s' % e) from e
+    snap = dict(_EMPTY_SNAP) if pure_agy else status.snapshot(0 if fresh else status.CACHE_TTL)
+    align_err = None
+    if not pure_agy:
+        if fresh and p and p.get('role') != 'helper' and p.get('engine', 'Claude') == 'Claude' and snap.get('stale'):
+            return ('状态未知：%s' % roster.title(p),
+                    ['现在查不到 Claude 会话状态，没有接进、恢复或新开。请稍后再试。'], None, False, None)
+        if fresh:
+            did_align = False
+            try:
+                moved.adopt(doc, snap)
+                doc = roster.load()
+                p = roster.by_id(doc, pid)
+                if p and p.get('role') != 'helper' and roster.target_engine(doc, p) != p.get('engine', 'Claude'):
+                    did_align = True
+                    res, detail = agyrun.align_person(pid, wait_grace=True)
+                    if res in ('skip', 'fail'):
+                        align_err = detail
+            except roster.RosterError:
+                raise
+            except roster.LOAD_ERRORS as e:
+                raise roster.RosterError('花名册读不了：%s' % e) from e
+            if did_align:
+                snap = status.snapshot(0)
+                try:
+                    doc = roster.load()
+                    p = roster.by_id(doc, pid)
+                except roster.RosterError:
+                    raise
+                except roster.LOAD_ERRORS as e:
+                    raise roster.RosterError('花名册读不了：%s' % e) from e
     if not p:
         return '（已移除）', ['这个人已经不在花名册上了。'], None, False, None
     rep = posts.latest_report(pid)
@@ -536,6 +554,8 @@ def run(pid):
             time.sleep(0.2)   # 终端上按了 Ctrl+D：接着等回车，稍停一下免得空转
             continue
         shown, note = None, []
+        sys.stdout.write('\n  正在进入会话……')
+        sys.stdout.flush()
         try:   # 按下回车那一刻重新算一遍：刚被放到后台的就直接接进来
             title, lines, argv, up, sid = _screen(pid, fresh=True, size=size)
         except roster.LOAD_ERRORS:

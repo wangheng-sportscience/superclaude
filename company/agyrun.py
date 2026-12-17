@@ -1,4 +1,5 @@
 """agy 岗位会话运行时：AGENTS.md 与记忆继承、上一任对话摘录、引擎对齐、agy-run 轮转与 agy-open 对话位。"""
+import array
 import codecs
 import errno
 import fcntl
@@ -7,9 +8,11 @@ import json
 import math
 import os
 import re
+import select
 import signal
 import sys
 import tempfile
+import termios
 import time
 import uuid
 import zlib
@@ -1645,9 +1648,43 @@ def check_agy_conversation_busy(pid: str, sid: str, wait_grace: bool = False) ->
     return 'active'
 
 
+def _drain_wait_keypress(hint: str, pending_state: Optional[list] = None) -> bool:
+    """等待后台轮转或交接期间：裸敲单次换行消费掉并提示；若有 >1 字节正文/多行粘贴则不读（保留给后续 Agy），仅按字节数变化提示一次。"""
+    try:
+        if not sys.stdin.isatty():
+            return False
+        fd = sys.stdin.fileno()
+        ready, _, _ = select.select([fd], [], [], 0)
+        if not ready:
+            return False
+        buf = array.array('i', [0])
+        fcntl.ioctl(fd, termios.FIONREAD, buf)
+        nbytes = int(buf[0])
+        if nbytes <= 0:
+            return False
+        if nbytes == 1:
+            chunk = os.read(fd, 1)
+            if pending_state is not None:
+                pending_state[0] = 0
+            if not chunk:
+                return False
+            print('\n' + hint, flush=True)
+            return True
+        if pending_state is not None:
+            if pending_state[0] == nbytes:
+                return False
+            pending_state[0] = nbytes
+        print('\n' + hint, flush=True)
+        return True
+    except (OSError, ValueError, AttributeError, TypeError):
+        return False
+
+
 def _wait_for_run_lock(pid: str, person: dict, run_lock) -> None:
     print('「%s」正在后台跑这一轮，下面是实时日志；这一轮一结束就自动打开 Agy 界面（退出 Agy 后自动回到这里）。'
           % roster.title(person), flush=True)
+    wait_t0 = time.time()
+    pending_in = [0]
     tlog = paths.agy_state_dir(pid) / 'turns.log'
     decoder = codecs.getincrementaldecoder('utf-8')('replace')
     pos = 0
@@ -1682,6 +1719,12 @@ def _wait_for_run_lock(pid: str, person: dict, run_lock) -> None:
                         print(txt, end='', flush=True)
         except OSError:
             pass
+        st_w = read_state(pid)
+        sec_w = int(max(0, time.time() - (_valid_ts(st_w.get('started_at')) or wait_t0)))
+        wait_msg = ('⏳ 另一个窗口正开着该会话（已打开 %ds），那边退出后自动进入；按 Ctrl+C 可返回说明屏。' % sec_w
+                    if st_w.get('holder') == 'open'
+                    else '⏳ 后台正在处理信件（已运行 %ds），这一轮跑完自动进入对话；按 Ctrl+C 可返回说明屏。' % sec_w)
+        _drain_wait_keypress(wait_msg, pending_in)
         try:
             fcntl.flock(run_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             break
@@ -1700,6 +1743,7 @@ def _wait_for_handover(pid: str, person: dict) -> str:
     mail.maybe_start()
     last_step = None
     last_kick = time.monotonic()
+    pending_in = [0]
     hp0 = handover_progress(pid)
     head = ('%d/%d %s' % (hp0[0], hp0[1], hp0[2])) if hp0 else '交接中'
     print('「%s」正在交接（%s），下面是实时进度；不会打断后台对账，按 Ctrl+C 随时回说明屏，交接完自动打开 Agy 界面。'
@@ -1758,6 +1802,8 @@ def _wait_for_handover(pid: str, person: dict) -> str:
         if hp[:2] != last_step:
             last_step = hp[:2]
             print('\n[交接进度 %d/%d · %s]' % (hp[0], hp[1], hp[2]), flush=True)
+        _drain_wait_keypress('⏳ 正在后台交接（%d/%d %s），跑完自动进入对话；按 Ctrl+C 可返回说明屏。' % (hp[0], hp[1], hp[2]),
+                             pending_in)
 
 
 def _agy_transcript_idle(sid: str, now_ts: float, min_idle: float) -> bool:
