@@ -403,7 +403,7 @@ def _reap_crashed_turns(doc, now):
 
             def inc_crash(st):
                 fails = int(st.get('failures') or 0) + 1
-                st.update(failures=fails, paused=(fails >= 2), last_state='error', last_error='上一轮异常中断', holder='')
+                st.update(failures=fails, paused=(fails >= 2), last_state='error', last_error='上一轮异常中断', holder='', turn_kind='')
 
             st_now = agyrun.mutate_state(p['id'], inc_crash)
             has_notice = any(m.get('kind') == 'crash_notice' for _, m in pending_mails(p['id']))
@@ -716,6 +716,8 @@ def deliver_tick(now=None) -> list:
             if cur.get('engine', 'Claude') == 'Agy':
                 st_cur = agyrun.read_state(cur['id'])
                 if agyrun.is_busy(cur['id']) or st_cur.get('paused') or agyrun.quota_hold(st_cur, now, pid=cur['id'], person=cur):
+                    continue
+                if agyrun.is_reconcile_holding(st_cur, now) and not any(m.get('kind') == 'handover' for _, m in due):
                     continue
                 if cur.get('sid'):
                     if not convs_checked:

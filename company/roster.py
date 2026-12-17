@@ -14,7 +14,110 @@ from . import paths
 
 ROLES = ('console', 'leader', 'staff', 'helper')
 STAFF_ENGINES = ('Claude', 'Agy')
+PLAN_ROLES = ('console', 'leader', 'staff')
+CLAUDE_EFFORTS = ('low', 'medium', 'high', 'xhigh', 'max')
 DEFAULT_MODEL = {'console': 'claude-fable-5-2', 'leader': 'claude-fable-5-2', 'staff': 'sonnet'}
+
+
+def _validate_claude_spec(spec, where: str) -> None:
+    if isinstance(spec, str):
+        if not spec.strip():
+            raise RosterError('花名册：%s 的 Claude 模型不能为空' % where)
+        return
+    if not isinstance(spec, dict):
+        raise RosterError('花名册：%s 的 Claude 模型配置格式不对' % where)
+    bad = [k for k in spec if k not in ('model', 'effort')]
+    if bad:
+        raise RosterError('花名册：%s 的 Claude 模型配置有未知字段：%s' % (where, '、'.join(str(x) for x in bad)))
+    if 'model' in spec and (not isinstance(spec['model'], str) or not spec['model'].strip()):
+        raise RosterError('花名册：%s 的 Claude model 要写成非空文字' % where)
+    if 'effort' in spec and spec['effort'] not in ('', None) and spec['effort'] not in CLAUDE_EFFORTS:
+        raise RosterError('花名册：%s 的 Claude effort 只认 %s：%r' % (where, '/'.join(CLAUDE_EFFORTS), spec['effort']))
+
+
+def _validate_models(models, where: str, is_person: bool = False) -> None:
+    if models is None:
+        return
+    if not isinstance(models, dict):
+        raise RosterError('花名册：%s 的 models 要写成对象' % where)
+    for eng, val in models.items():
+        if eng not in STAFF_ENGINES:
+            raise RosterError('花名册：%s 的 models 引擎只认 Claude 或 Agy：%r' % (where, eng))
+        if is_person:
+            if eng == 'Agy':
+                if not isinstance(val, str) or not val.strip():
+                    raise RosterError('花名册：%s 的 Agy 模型要写成非空文字' % where)
+            else:
+                _validate_claude_spec(val, where)
+        else:
+            if not isinstance(val, dict):
+                raise RosterError('花名册：%s 的 models.%s 要写成按角色映射的对象' % (where, eng))
+            for role, spec in val.items():
+                if role not in PLAN_ROLES:
+                    raise RosterError('花名册：%s 的 models.%s 角色只认 console/leader/staff：%r' % (where, eng, role))
+                if eng == 'Agy':
+                    if not isinstance(spec, str) or not spec.strip():
+                        raise RosterError('花名册：%s 的 models.Agy.%s 要写成非空文字' % (where, role))
+                else:
+                    _validate_claude_spec(spec, '%s.%s' % (where, role))
+
+
+def _dept_entry(doc, dept_name: str) -> Optional[dict]:
+    if not isinstance(doc, dict) or not dept_name:
+        return None
+    return next((x for x in doc.get('depts', ()) if isinstance(x, dict) and x.get('name') == dept_name), None)
+
+
+def planned_agy_model(doc, person) -> Optional[str]:
+    """按规划返回此人在 Agy 上的目标模型：单人 models.Agy > 部门 models.Agy[role] > 顶层 models.Agy[role]。"""
+    if not isinstance(person, dict) or person.get('role') == 'helper':
+        return None
+    pm = (person.get('models') or {}).get('Agy') if isinstance(person.get('models'), dict) else None
+    if isinstance(pm, str) and pm.strip():
+        return pm.strip()
+    role = person.get('role') or ''
+    if role not in PLAN_ROLES:
+        return None
+    d = _dept_entry(doc, person.get('dept') or '')
+    dm = ((d.get('models') or {}).get('Agy') or {}).get(role) if isinstance(d, dict) and isinstance(d.get('models'), dict) else None
+    if isinstance(dm, str) and dm.strip():
+        return dm.strip()
+    tm = ((doc.get('models') or {}).get('Agy') or {}).get(role) if isinstance(doc, dict) and isinstance(doc.get('models'), dict) else None
+    return tm.strip() if isinstance(tm, str) and tm.strip() else None
+
+
+def _parse_claude_spec(spec) -> tuple:
+    if isinstance(spec, str) and spec.strip():
+        return spec.strip(), None
+    if isinstance(spec, dict):
+        m = spec.get('model')
+        e = spec.get('effort')
+        return (m.strip() if isinstance(m, str) and m.strip() else None,
+                e.strip() if isinstance(e, str) and e.strip() else None)
+    return None, None
+
+
+def planned_claude_config(doc, person) -> tuple:
+    """按规划返回此人在 Claude 上的 (model, effort)：顶层 → 部门 → 单人逐层覆盖。"""
+    if not isinstance(person, dict) or person.get('role') == 'helper':
+        return None, None
+    role = person.get('role') or ''
+    m, e = None, None
+    layers = []
+    if role in PLAN_ROLES and isinstance(doc, dict) and isinstance(doc.get('models'), dict):
+        layers.append(((doc['models'].get('Claude') or {}).get(role)) if isinstance(doc['models'].get('Claude'), dict) else None)
+    d = _dept_entry(doc, person.get('dept') or '')
+    if role in PLAN_ROLES and isinstance(d, dict) and isinstance(d.get('models'), dict):
+        layers.append(((d['models'].get('Claude') or {}).get(role)) if isinstance(d['models'].get('Claude'), dict) else None)
+    if isinstance(person.get('models'), dict):
+        layers.append(person['models'].get('Claude'))
+    for spec in layers:
+        sm, se = _parse_claude_spec(spec)
+        if sm is not None:
+            m = sm
+        if se is not None:
+            e = se
+    return m, e
 
 
 def caller_sid() -> Optional[str]:
@@ -78,12 +181,16 @@ def validate(doc) -> None:
         raise RosterError('花名册：格式不对，需要 depts 和 people 两个列表')
     if 'engine' in doc and doc['engine'] not in STAFF_ENGINES:
         raise RosterError('花名册：顶层 engine 只认 Claude 或 Agy：%r' % (doc['engine'],))
+    if 'models' in doc:
+        _validate_models(doc['models'], '顶层', is_person=False)
     depts = []
     for d in doc['depts']:
         if not isinstance(d, dict) or not d.get('name'):
             raise RosterError('花名册：部门缺名字')
         if 'engine' in d and d['engine'] not in STAFF_ENGINES:
             raise RosterError('花名册：部门 %s 的 engine 只认 Claude 或 Agy：%r' % (d['name'], d['engine']))
+        if 'models' in d:
+            _validate_models(d['models'], '部门 %s' % d['name'], is_person=False)
         depts.append(d['name'])
     ids, names, sids = set(), set(), set()
     for p in doc['people']:
@@ -119,6 +226,8 @@ def validate(doc) -> None:
             raise RosterError('花名册：%s 的 old_sids 要是字符串列表' % pid)
         if 'expect_at' in p and (type(p['expect_at']) not in (int, float) or not math.isfinite(p['expect_at'])):
             raise RosterError('花名册：%s 的 expect_at 要是数字' % pid)
+        if 'models' in p:
+            _validate_models(p['models'], pid, is_person=True)
     if 'archived' in doc and not isinstance(doc['archived'], list):
         raise RosterError('花名册：archived 要是列表')
     for a in doc.get('archived', []):   # 收工的人：条目和 people 一样，编号不能和在岗的重复
@@ -132,6 +241,8 @@ def validate(doc) -> None:
             raise RosterError('花名册：%s 的 expect_at 要是数字' % a['id'])
         if 'engine_pin' in a and a['engine_pin'] not in STAFF_ENGINES:
             raise RosterError('花名册：%s 的 engine_pin 只认 Claude 或 Agy：%r' % (a['id'], a['engine_pin']))
+        if 'models' in a:
+            _validate_models(a['models'], a['id'], is_person=True)
         ids.add(a['id'])
 
 
@@ -245,7 +356,8 @@ def add_staff(doc, dept, name) -> dict:
     eng = target_engine(doc, {'role': 'staff', 'dept': dept})
     p = {'id': '%s-%d' % (leader['id'], n), 'dept': dept, 'name': name, 'role': 'staff', 'engine': eng}
     if eng == 'Claude':
-        p.update({'model': DEFAULT_MODEL['staff'], 'effort': 'high'})
+        pm, pe = planned_claude_config(doc, p)
+        p.update({'model': pm or DEFAULT_MODEL['staff'], 'effort': pe or 'high'})
     doc['people'].append(p)
     return p
 

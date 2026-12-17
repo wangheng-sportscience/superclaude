@@ -22,7 +22,12 @@ from . import agy, card, ext, paths, posts, roster
 AGENTS_MAX_BYTES = 23500
 RULE_MAX_BYTES = 23000
 TURN_TIMEOUT = 3600
-RECONCILE_TIMEOUT = 40 * 60
+RECONCILE_HOLD_SECONDS = 5 * 60   # 写完清单后最多等对账这么多秒再接普通业务信，超时自动放行防压死
+RECONCILE_GROK_RETRIES = 2
+RECONCILE_GROK_TIMEOUT = 10 * 60
+RECONCILE_DS_TIMEOUT_MIN = 20
+RECONCILE_TIMEOUT = RECONCILE_GROK_RETRIES * RECONCILE_GROK_TIMEOUT + RECONCILE_DS_TIMEOUT_MIN * 60 + 300
+RECONCILE_MIN_BYTES = 20
 HANDOVER_MAX_AGE = 2 * 3600
 HANDOVER_TURN_KINDS = ('handover', 'denied_followup', 'crash_notice')
 _HID_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
@@ -534,24 +539,85 @@ def launch_reconcile_worker(pid: str, handover_id: str):
     return ext.start_detached(argv)
 
 
+def _reconcile_hold() -> float:
+    raw = os.environ.get('COMPANY_RECONCILE_HOLD')
+    if raw is None or not str(raw).strip():
+        return float(RECONCILE_HOLD_SECONDS)
+    try:
+        v = float(raw)
+        return v if math.isfinite(v) and v >= 0 else float(RECONCILE_HOLD_SECONDS)
+    except ValueError:
+        return float(RECONCILE_HOLD_SECONDS)
+
+
+def is_reconcile_holding(st: dict, now: float) -> bool:
+    """对账阶段短压非交接业务信：最多等 RECONCILE_HOLD_SECONDS 秒，超时或时钟异常自动放行防压死。"""
+    if not isinstance(st, dict) or st.get('handover_stage') != 'reconciling':
+        return False
+    started = _valid_ts(st.get('reconcile_started_at'))
+    hold = _reconcile_hold()
+    return started is not None and hold > 0 and 0 <= now - started < hold
+
+
 def reconcile_main(pid: str, handover_id: str) -> int:
-    """内部子命令 `superclaude agy-reconcile <pid> <handover_id>`：同步调 assist.run('deepseek', timeout=40) 并写完成标记。"""
+    """内部子命令 `superclaude agy-reconcile <pid> <handover_id>`：优先用只读 Grok 对账（重试 2 次），均失败再自动回退 DeepSeek。"""
     from . import assist
     if not _valid_handover_id(handover_id):
         return 2
-    state_dir = paths.agy_state_dir(pid)
-    task_f = reconcile_task_file(pid, handover_id)
-    out_f = reconcile_raw_out_file(pid, handover_id)
-    out_f.unlink(missing_ok=True)
-    rc, msg = assist.run('deepseek', pid, str(task_f), directory=str(state_dir), out=str(out_f), timeout=40)
-    marker = {'rc': int(rc), 'out': str(out_f), 'handover_id': handover_id, 'msg': str(msg or '')}
-    with _state_lock(pid):
-        if read_state(pid).get('handover_id') == handover_id:
-            roster._atomic_write(reconcile_done_file(pid), json.dumps(marker, ensure_ascii=False) + '\n')
-        else:
+    prev_sigs = {}
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        try:
+            prev_sigs[sig] = signal.getsignal(sig)
+            signal.signal(sig, lambda n, _: sys.exit(128 + n))
+        except (ValueError, OSError):
+            pass
+    try:
+        state_dir = paths.agy_state_dir(pid)
+        task_f = reconcile_task_file(pid, handover_id)
+        out_f = reconcile_raw_out_file(pid, handover_id)
+        rc, msg, reviewer, grok_err = 1, '', 'grok', ''
+        for attempt in range(1, RECONCILE_GROK_RETRIES + 1):
             out_f.unlink(missing_ok=True)
-            task_f.unlink(missing_ok=True)
-    return 0 if rc == 0 else 1
+            g_rc, g_to, g_err = ext.run_reconcile_grok(task_f, state_dir, out_f, RECONCILE_GROK_TIMEOUT)
+            body = ''
+            if g_rc == 0 and not g_to and out_f.is_file():
+                try:
+                    body = out_f.read_text(encoding='utf-8', errors='replace').strip()
+                except OSError:
+                    body = ''
+            if g_rc == 0 and not g_to and len(body.encode('utf-8')) >= RECONCILE_MIN_BYTES and not body.startswith('【没成】'):
+                rc, msg, reviewer, grok_err = 0, 'grok ok (attempt %d)' % attempt, 'grok', ''
+                break
+            if g_to:
+                grok_err = 'Grok 第 %d 次对账超时' % attempt
+            elif g_rc != 0:
+                grok_err = 'Grok 第 %d 次退出码 %d%s' % (attempt, g_rc, ('：' + g_err[:120]) if g_err else '')
+            elif body.startswith('【没成】'):
+                grok_err = 'Grok 第 %d 次报没成' % attempt
+            else:
+                grok_err = 'Grok 第 %d 次输出为空或过短' % attempt
+        if rc != 0:
+            out_f.unlink(missing_ok=True)
+            reviewer = 'deepseek'
+            rc, msg = assist.run('deepseek', pid, str(task_f), directory=str(state_dir),
+                                 out=str(out_f), timeout=RECONCILE_DS_TIMEOUT_MIN)
+        marker = {
+            'rc': int(rc), 'out': str(out_f), 'handover_id': handover_id,
+            'msg': str(msg or ''), 'reviewer': reviewer, 'grok_err': grok_err if reviewer == 'deepseek' else '',
+        }
+        with _state_lock(pid):
+            if read_state(pid).get('handover_id') == handover_id:
+                roster._atomic_write(reconcile_done_file(pid), json.dumps(marker, ensure_ascii=False) + '\n')
+            else:
+                out_f.unlink(missing_ok=True)
+                task_f.unlink(missing_ok=True)
+        return 0 if rc == 0 else 1
+    finally:
+        for sig, h in prev_sigs.items():
+            try:
+                signal.signal(sig, h)
+            except (ValueError, OSError):
+                pass
 
 
 def new_handover_id() -> str:
@@ -603,7 +669,7 @@ def handover_rules_text(person: dict, full_path: Path, checklist: Path) -> str:
     )
 
 
-_HANDOVER_STEPS = {'wait_turn': (1, '读旧对话写清单'), 'reconciling': (2, 'DeepSeek 对账')}
+_HANDOVER_STEPS = {'wait_turn': (1, '读旧对话写清单'), 'reconciling': (2, '交接对账')}
 _handover_mail_cache = {}
 
 
@@ -655,11 +721,12 @@ def clear_handover_state(pid: str, keep_at: bool = False) -> None:
                  **({} if keep_at else {'handover_at': 0.0}))
 
 
-def _finish_reconcile_ok(pid: str, report_body: str, now_ts: float) -> None:
+def _finish_reconcile_ok(pid: str, report_body: str, now_ts: float, reviewer: str = 'grok', grok_err: str = '') -> None:
     from . import mail
     has_chk = _has_nonempty_file(checklist_file(pid))
-    lead = ('DeepSeek 拿你的清单和整段旧对话对过' if has_chk
-            else '本轮尚未找到接手清单，DeepSeek 已拿你的岗位文件和整段旧对话对过')
+    who = 'Grok' if reviewer == 'grok' else ('DeepSeek（Grok 对账失败已自动回退）' if grok_err else 'DeepSeek')
+    lead = ('%s 拿你的清单和整段旧对话对过' % who if has_chk
+            else '本轮尚未找到接手清单，%s 已拿你的岗位文件和整段旧对话对过' % who)
     text = (
         '【交接对账】%s，下面是漏掉/说错的，先补进岗位文件和清单再干活：\n\n'
         '%s\n\n（对账原文保存在 %s，接手清单路径 %s）'
@@ -777,14 +844,20 @@ def advance_handover(pid: str, now: Optional[float] = None) -> str:
                     roster._atomic_write(reconcile_out_file(pid), body + '\n')
                 except OSError:
                     pass
-                _finish_reconcile_ok(pid, body, now_ts)
+                rev = str(marker.get('reviewer') or 'deepseek')
+                g_err = str(marker.get('grok_err') or '')
+                _finish_reconcile_ok(pid, body, now_ts, reviewer=rev, grok_err=g_err)
             else:
-                why = ('DeepSeek 对账退出码 %d' % rc) if rc != 0 else (body.splitlines()[0] if body else '对账输出为空')
+                rev = str(marker.get('reviewer') or 'deepseek')
+                g_err = str(marker.get('grok_err') or '')
+                who = 'Grok' if rev == 'grok' else 'DeepSeek'
+                base_why = ('%s 对账退出码 %d' % (who, rc)) if rc != 0 else (body.splitlines()[0] if body else '对账输出为空')
+                why = ('%s；%s' % (g_err, base_why)) if (rev == 'deepseek' and g_err) else base_why
                 _finish_reconcile_failed(pid, why, now_ts)
             return ''
     if now_ts - started_at > RECONCILE_TIMEOUT:
         reconcile_task_file(pid, hid).unlink(missing_ok=True)
-        _finish_reconcile_failed(pid, '超过 40 分钟没出结果', now_ts)
+        _finish_reconcile_failed(pid, '超过 %d 分钟没出结果' % (RECONCILE_TIMEOUT // 60), now_ts)
         return ''
     return 'reconciling'
 
@@ -993,7 +1066,7 @@ def align_unlocked(pid: str, force_bg: bool = False, model_override: Optional[st
         prepare_handover_files(pid)
         explicit_model = model_override if (model_override and agy.is_agy_model(model_override)) else None
         pinned_model = explicit_model or (p.get('model') if agy.is_agy_model(p.get('model')) else None)
-        use_model = agy.resolve_model(pinned_model)
+        use_model = agy.resolve_model(pinned_model, roster.planned_agy_model(doc, p))
         try:
             post = posts.ensure_post(p)
             greet = ('【引擎接替交接】你现在在 agy 上接手「%s」。\n1. 先读岗位文件 %s 和 %s 下最近三份汇报'
@@ -1152,13 +1225,12 @@ def quota_hold(st: dict, now: float, pid: Optional[str] = None, person: Optional
     rec_bucket = st.get('quota_bucket')
     release = missing_bucket
     if not release and rec_bucket is not None:
-        if person is None and target_pid:
-            try:
-                person = roster.by_id(roster.load(), target_pid)
-            except roster.LOAD_ERRORS:
-                person = None
+        doc_q = paths.cached_json(paths.roster_file(), lambda d: d if isinstance(d, dict) and isinstance(d.get('people'), list) else None)
+        if person is None and target_pid and doc_q:
+            person = roster.by_id(doc_q, target_pid)
         try:
-            cur_bucket = agy.bucket(agy.resolve_model((person or {}).get('model')))
+            planned_q = roster.planned_agy_model(doc_q, person) if (doc_q and person) else None
+            cur_bucket = agy.bucket(agy.resolve_model((person or {}).get('model'), planned_q))
         except agy.AgyError:
             cur_bucket = ''
         release = bool(cur_bucket and cur_bucket != rec_bucket)
@@ -1226,7 +1298,7 @@ def run_loop(pid: str, now=None) -> int:
             if not person or person.get('engine') != 'Agy':
                 return 0
             t0 = time.time() if now is None else float(now)
-            update_state(pid, holder='run', pid=os.getpid(), started_at=t0)
+            update_state(pid, holder='run', pid=os.getpid(), started_at=t0, turn_kind='')
         finally:
             plock.close()
 
@@ -1235,12 +1307,14 @@ def run_loop(pid: str, now=None) -> int:
             t_now = time.time() if now is None else float(now)
             st = read_state(pid)
             if st.get('paused') or int(st.get('failures') or 0) >= 2:
-                update_state(pid, paused=True, holder='')
+                update_state(pid, paused=True, holder='', turn_kind='')
                 break
             holding_q = quota_hold(st, t_now, pid=pid)
             due = mail.pending_mails(pid, due_before=t_now)
+            if due and is_reconcile_holding(st, t_now):
+                due = [(mp, md) for mp, md in due if md.get('kind') == 'handover']
             if not due or holding_q:
-                update_state(pid, holder='')
+                update_state(pid, holder='', turn_kind='')
                 break
             try:
                 sid_now = (roster.by_id(roster.load(), pid) or {}).get('sid')
@@ -1251,17 +1325,18 @@ def run_loop(pid: str, now=None) -> int:
             if sid_now and not in_grace:   # 自己刚跑完的会话 30 秒内免查，超过照查
                 convs = ext.agy_active_conversations()
                 if convs is None or sid_now.lower() in convs:   # 会话在手机/网页上开着或查不准：信不动，礼让退出
-                    update_state(pid, holder='')
+                    update_state(pid, holder='', turn_kind='')
                     break
             mpath, mdoc = due[0]
             doing_path = mail.move_mail(mpath, 'doing')
             if not doing_path:
                 def inc_move_err(s):
                     f = int(s.get('failures') or 0) + 1
-                    s.update(failures=f, paused=(f >= 2), last_state='error', last_error='信箱挪入 doing 失败', holder='')
+                    s.update(failures=f, paused=(f >= 2), last_state='error', last_error='信箱挪入 doing 失败', holder='', turn_kind='')
 
                 mutate_state(pid, inc_move_err)
                 break
+            update_state(pid, turn_kind=str(mdoc.get('kind') or 'mail'))
             moved_to_done = None
             refs_delivered = False
             try:
@@ -1269,7 +1344,7 @@ def run_loop(pid: str, now=None) -> int:
                 person = roster.by_id(doc, pid)
                 if not person or person.get('engine') != 'Agy':
                     mail.move_mail(doing_path, '')
-                    update_state(pid, holder='')
+                    update_state(pid, holder='', turn_kind='')
                     break
                 refs = mdoc.get('ref') if isinstance(mdoc.get('ref'), list) else None
                 ref_ts = mdoc.get('ref_ts') if isinstance(mdoc.get('ref_ts'), dict) else None
@@ -1287,7 +1362,7 @@ def run_loop(pid: str, now=None) -> int:
                         mail.move_mail(doing_path, 'done')
                         continue
                 cwd = write_agents_md(doc, person).parent
-                use_model = agy.resolve_model(person.get('model'))
+                use_model = agy.resolve_model(person.get('model'), roster.planned_agy_model(doc, person))
                 cur_sid = person.get('sid')
                 stamp = time.strftime('%m-%d %H:%M:%S', time.localtime(t_now))
                 _append_turn_log(pid, '\n=== [%s] 收信（来自 %s）===\n%s\n' % (stamp, mdoc.get('from', ''), mdoc.get('text', '')))
@@ -1361,7 +1436,7 @@ def run_loop(pid: str, now=None) -> int:
                     done_kw = ({'handover_at': 0.0} if not st_prev.get('handover_stage')
                                and mdoc.get('kind') == 'handover' and mdoc.get('from') == '系统交接' else {})
                     update_state(pid, failures=0, paused=False, last_state='ok', last_error='',
-                                 quota_reset=None, quota_bucket='', last_turn_at=t_end, last_turn_sid=end_sid, **done_kw)
+                                 quota_reset=None, quota_bucket='', last_turn_at=t_end, last_turn_sid=end_sid, turn_kind='', **done_kw)
                     if st_prev.get('handover_stage') == 'wait_turn':
                         start_reconcile(pid, now=t_now)
                 elif denied:
@@ -1401,7 +1476,7 @@ def run_loop(pid: str, now=None) -> int:
                         mail._atomic_json(doing_path, mdoc)
                         mail.move_mail(doing_path, '')
                         update_state(pid, last_state='quota', quota_reset=q_rst, quota_bucket=q_bucket,
-                                     quota_pid=pid, last_error='额度用完', holder='',
+                                     quota_pid=pid, last_error='额度用完', holder='', turn_kind='',
                                      last_turn_at=t_end, last_turn_sid=end_sid)
                         break
                     why_err = '运行超时' if timed_out else ('出错（退出码 %d）' % rc)
@@ -1458,7 +1533,7 @@ def run_loop(pid: str, now=None) -> int:
                         pass
                 if st_exc.get('paused'):
                     try:
-                        update_state(pid, holder='')
+                        update_state(pid, holder='', turn_kind='')
                     except OSError:
                         pass
                     break
@@ -1470,7 +1545,7 @@ def run_loop(pid: str, now=None) -> int:
             need_align = bool(p_after and roster.target_engine(doc_after, p_after) != p_after.get('engine', 'Claude'))
             need_handoff = bool(after.get('handoff_after_turn') and p_after)
             if need_align or need_handoff or not p_after:
-                update_state(pid, holder='')
+                update_state(pid, holder='', turn_kind='')
                 if need_align:   # 对齐成功时 align_unlocked 自己清「本轮后换班」；拿不到锁跳过就留着
                     res, why = align_person(pid, now=t_now, from_run_loop=True)
                     if res == 'skip' and not read_state(pid).get('paused'):   # 送信节拍不替人切回：留一句让任务栏看得见；暂停的有自己的原因
@@ -1480,6 +1555,12 @@ def run_loop(pid: str, now=None) -> int:
                 return 0
         return 0
     finally:
+        try:
+            st_fin = read_state(pid)
+            if st_fin.get('holder') == 'run' and st_fin.get('pid') == os.getpid():
+                update_state(pid, holder='', turn_kind='')
+        except OSError:
+            pass
         try:
             fcntl.flock(run_lock, fcntl.LOCK_UN)
         except OSError:
@@ -1565,9 +1646,78 @@ def _wait_for_run_lock(pid: str, person: dict, run_lock) -> None:
     print('\033[2J\033[H', end='', flush=True)
 
 
+def _wait_for_handover(pid: str, person: dict) -> str:
+    """交接中只读跟随实时进度与 turns.log，不抢 run.lock、不堵后台对账；返回 'done' 或 'interrupted'。"""
+    from . import mail
+    tlog = paths.agy_state_dir(pid) / 'turns.log'
+    decoder = codecs.getincrementaldecoder('utf-8')('replace')
+    pos = 0
+    mail.maybe_start()
+    last_step = None
+    last_kick = time.monotonic()
+    hp0 = handover_progress(pid)
+    head = ('%d/%d %s' % (hp0[0], hp0[1], hp0[2])) if hp0 else '交接中'
+    print('「%s」正在交接（%s），下面是实时进度；不会打断后台对账，按 Ctrl+C 随时回说明屏，交接完自动打开 Agy 界面。'
+          % (roster.title(person), head), flush=True)
+    print('（如确需强行打断交接进入对话，可在终端运行：superclaude agy-open %s --force）' % pid, flush=True)
+    if hp0:
+        last_step = hp0[:2]
+    try:
+        with open(str(tlog), 'rb') as tf:
+            tf.seek(0, os.SEEK_END)
+            pos = tf.tell()
+            start = max(0, pos - 256 * 1024)
+            tf.seek(start)
+            raw = tf.read(pos - start)
+        lines = raw.decode('utf-8', errors='replace').splitlines(True)
+        tail = (lines[-30:] if len(lines) > 30 or start == 0 else lines[1:][-30:])
+        if tail:
+            print(''.join(tail), end='', flush=True)
+    except OSError:
+        pass
+    while True:
+        time.sleep(LOCK_POLL_INTERVAL)
+        now_m = time.monotonic()
+        if now_m - last_kick >= 2.0:
+            last_kick = now_m
+            mail.maybe_start()
+        try:
+            with open(str(tlog), 'rb') as tf:
+                tf.seek(0, os.SEEK_END)
+                size = tf.tell()
+                if size < pos:
+                    pos = 0
+                    decoder.reset()
+                if size > pos:
+                    tf.seek(pos)
+                    chunk = tf.read(size - pos)
+                    pos += len(chunk)
+                    txt = decoder.decode(chunk)
+                    if txt:
+                        print(txt, end='', flush=True)
+        except OSError:
+            pass
+        st = read_state(pid)
+        if st.get('paused') or st.get('last_state') in ('quota', 'error'):
+            why = str(st.get('last_error') or st.get('last_state') or '暂停')
+            print('\n交接已停在异常状态（%s），先打开 Agy 界面供你查看……' % why, flush=True)
+            return 'interrupted'
+        hp = handover_progress(pid, st=st)
+        if hp is None:
+            h_at = _valid_ts(st.get('handover_at'))
+            if h_at is not None and time.time() - h_at > HANDOVER_MAX_AGE:
+                print('\n交接已超过时限，正在打开 Agy 界面……', flush=True)
+                return 'expired'
+            print('\n交接已完成，正在打开 Agy 界面……', flush=True)
+            return 'done'
+        if hp[:2] != last_step:
+            last_step = hp[:2]
+            print('\n[交接进度 %d/%d · %s]' % (hp[0], hp[1], hp[2]), flush=True)
+
+
 def open_interactive(pid: str, force: bool = False, wait: bool = False) -> int:
     """superclaude agy-open <编号> [--force] [--wait]：对话位拿运行锁打开交互 agy 会话，退出后放锁并触发一次送达。
-    --force 跳过「会话是不是在别处开着」的检查（查不准时的出口）；--wait 在后台正跑一轮时跟随日志等锁释放后自动进入。"""
+    --force 跳过「会话是不是在别处开着」及交接等待（查不准或强行插话的出口）；--wait 在后台正跑一轮或交接中时跟随日志等结束后自动进入。"""
     from . import handoff, mail
     try:
         doc = roster.load()
@@ -1588,10 +1738,33 @@ def open_interactive(pid: str, force: bool = False, wait: bool = False) -> int:
         return OPEN_REFUSED
     if person.get('engine') != 'Agy':
         return _refuse_open(pid, '这个人现在不在 Agy 上。')
+    st_pre = read_state(pid)
+    hp_pre = handover_progress(pid, st=st_pre)
+    waited_handover = False
+    if (hp_pre is not None and not force
+            and not st_pre.get('paused') and st_pre.get('last_state') not in ('quota', 'error')):
+        if not wait:
+            return _refuse_open(pid, '「%s」正在交接（%d/%d %s），请稍等完成后进入，或加 --force 强行进入。'
+                                % (roster.title(person), hp_pre[0], hp_pre[1], hp_pre[2]))
+        try:
+            _wait_for_handover(pid, person)
+            waited_handover = True
+        except KeyboardInterrupt:
+            return 0
+        try:
+            doc = roster.load()
+        except roster.LOAD_ERRORS as e:
+            return _refuse_open(pid, str(e))
+        person = roster.by_id(doc, pid)
+        if not person:
+            print('花名册里没有编号「%s」。' % pid)
+            return OPEN_REFUSED
+        if person.get('engine') != 'Agy':
+            return _refuse_open(pid, '这个人现在不在 Agy 上。')
     lp = _lock_path(pid)
     lp.parent.mkdir(parents=True, exist_ok=True)
     with open(str(lp), 'a') as run_lock:
-        waited = False
+        waited = waited_handover
         try:
             fcntl.flock(run_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
@@ -1638,11 +1811,11 @@ def open_interactive(pid: str, force: bool = False, wait: bool = False) -> int:
         note = '切回 Claude 结果不明，先核对花名册，再按 T 或 superclaude 重连 %s。' % pid if unsure else ''
         if note and sys.stdout.isatty():   # 终端里直接敲 agy-open 的也看得到（对话位里会被 TUI 盖掉，靠 open_note）
             print(note)
-        update_state(pid, holder='open', pid=os.getpid(), started_at=time.time(), open_note=note)
+        update_state(pid, holder='open', pid=os.getpid(), started_at=time.time(), open_note=note, turn_kind='')
         inter_rc = None
         try:
             cwd = write_agents_md(doc, person).parent
-            use_model = agy.resolve_model(person.get('model'))
+            use_model = agy.resolve_model(person.get('model'), roster.planned_agy_model(doc, person))
             sid = person.get('sid')
             if not sid:
                 pending_first = mail.pending_mails(pid)
@@ -1741,12 +1914,12 @@ def open_interactive(pid: str, force: bool = False, wait: bool = False) -> int:
                 had_quota = after.get('last_state') == 'quota' or after.get('quota_reset') is not None
                 if had_quota and not _release_quota_mails(pid, old_reset=after.get('quota_reset')):
                     q_err = (after.get('last_error') or '额度用完') if after.get('last_state') == 'quota' else '额度用完'
-                    update_state(pid, holder='', failures=0, paused=False, last_state='quota', last_error=q_err, **end_kw)
+                    update_state(pid, holder='', turn_kind='', failures=0, paused=False, last_state='quota', last_error=q_err, **end_kw)
                 else:
-                    update_state(pid, holder='', failures=0, paused=False, last_state='ok', last_error='',
+                    update_state(pid, holder='', turn_kind='', failures=0, paused=False, last_state='ok', last_error='',
                                  quota_reset=None, quota_bucket='', **end_kw)
             else:
-                update_state(pid, holder='', **end_kw)
+                update_state(pid, holder='', turn_kind='', **end_kw)
             if inter_rc == 0:
                 try:   # 和 run_loop 轮末一样：对齐成功时 align_unlocked 自己清「本轮后换班」，换班真跑了才清
                     doc_a = roster.load()
@@ -1776,6 +1949,9 @@ def status_of(person: dict, report) -> tuple:
     now_ts = time.time()
     hp = handover_progress(pid, now=now_ts, st=st)
     if busy:
+        tk = str(st.get('turn_kind') or '')
+        if st.get('holder') == 'run' and tk and tk not in HANDOVER_TURN_KINDS:
+            return 'busy', '在忙'
         return ('busy', _fmt_handover_short(hp)) if hp else ('busy', '在忙')
     if st.get('paused') and st.get('last_error') in (SWITCHBACK_UNSURE, DECIDE_DENIED):
         return 'hot', st['last_error']

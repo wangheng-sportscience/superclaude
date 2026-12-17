@@ -270,7 +270,9 @@ def _open_bg(pid) -> str:
                 job, session = e.job, p.get('session') or session
         else:
             card.mark_starting(session, pid)   # 会话还没有 ID，开工卡靠名字认人
-            job = ext.bg_new(session, None, p.get('model'), p.get('effort'), remote=p.get('role') in ext.REMOTE_ROLES)
+            pm, pe = roster.planned_claude_config(doc, p)
+            job = ext.bg_new(session, None, p.get('model') or pm, p.get('effort') or pe,
+                             remote=p.get('role') in ext.REMOTE_ROLES)
     except ext.ExtError as e:
         raise _CallError('没能在后台起「%s」：%s' % (title, e)) from e
     # 会话已经起来了：后面出错也要说清楚，免得他再按一次回车又开一份
@@ -507,13 +509,15 @@ def _call(spec, task, model=None, wake=False, target=None) -> tuple:
                    % (title, plan['state'], plan['session'], text[text.index(RULES):], plan['session']))
 
     session = '%s-%s' % (p['dept'], p['name'])
-    use_model = model or p.get('model') or 'sonnet'
+    pm, pe = roster.planned_claude_config(doc, p)
+    use_model = model or p.get('model') or pm or 'sonnet'
+    use_effort = p.get('effort') or pe
     try:
         if how == 'wake':
             job = ext.bg_wake(p['sid'], text)
         else:
             card.mark_starting(session, p['id'])   # 会话还没有 ID，开工卡靠名字认人
-            job = ext.bg_new(session, text, use_model, p.get('effort'), remote=p.get('role') in ext.REMOTE_ROLES)
+            job = ext.bg_new(session, text, use_model, use_effort, remote=p.get('role') in ext.REMOTE_ROLES)
     except ext.CopyStarted as e:  # 叫醒时另起了一份：它已经带着任务在跑，算派出，花名册改指它
         job, how, session = e.job, 'copy', p.get('session') or session
     except ext.ExtError as e:

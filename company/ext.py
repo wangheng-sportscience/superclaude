@@ -186,6 +186,67 @@ def _append_git_status(text: str, cwd: str) -> str:
     return (text.rstrip('\n') + '\n\n——git status --short——\n' + st + '\n') if st else text
 
 
+def run_reconcile_grok(task_file, cwd, out_file, timeout: int) -> tuple:
+    """交接对账专用只读 Grok：保留 --sandbox read-only 允许读文件搜关键词，stdout 与 stderr 分离，返回 (rc, timed_out, err_tail)。"""
+    from . import paths
+    argv = [
+        os.environ.get('COMPANY_GROK') or 'grok',
+        '--prompt-file', str(task_file),
+        '--cwd', str(cwd),
+        '--sandbox', 'read-only',
+        '--disable-web-search',
+        '--no-subagents',
+        '--no-plan',
+        '--no-memory',
+        '--permission-mode', 'dontAsk',
+        '--max-turns', '25',
+        '--output-format', 'plain',
+    ]
+    env = os.environ.copy()
+    env['GROK_MEMORY'] = '0'
+    process, f_err, err_path = None, None, None
+    try:
+        paths.cache_dir().mkdir(parents=True, exist_ok=True)
+        fd_err, err_path = tempfile.mkstemp(prefix='grok-rec-err-', suffix='.tmp', dir=str(paths.cache_dir()))
+        f_err = os.fdopen(fd_err, 'wb')
+        with open(str(out_file), 'wb') as f_out:
+            process = subprocess.Popen(
+                argv, stdin=subprocess.DEVNULL, stdout=f_out, stderr=f_err,
+                cwd=str(cwd), env=env, start_new_session=True, close_fds=True,
+            )
+            try:
+                rc = process.wait(timeout=max(1, int(timeout)))
+                _stop_group(process)
+                timed_out = False
+            except subprocess.TimeoutExpired:
+                _stop_group(process)
+                rc, timed_out = 124, True
+        f_err.close()
+        f_err = None
+        with open(err_path, 'rb') as ef:
+            err_tail = ef.read().decode('utf-8', 'replace').strip()[-500:]
+        return rc, timed_out, err_tail
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        if process is not None and process.poll() is None:
+            _stop_group(process)
+        return 127, False, str(e)
+    except BaseException:
+        if process is not None:
+            _stop_group(process)
+        raise
+    finally:
+        if f_err is not None:
+            try:
+                f_err.close()
+            except OSError:
+                pass
+        if err_path:
+            try:
+                os.unlink(err_path)
+            except OSError:
+                pass
+
+
 def run_helper(engine, prompt, cwd, out, timeout, on_start=None, model=None):
     """同步跑到结束，返回 (退出码, 是否超时)。"""
     from . import agy, paths

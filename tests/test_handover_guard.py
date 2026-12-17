@@ -134,7 +134,7 @@ class TestHandoverGuard(Case):
         self.assertIn(('agy-run', 'food'), acts_deliver)
         self.assertEqual(spawn.call_count, 1)
 
-        # 2. 同一次 run_loop 连跑：交接轮跑完后（即使没写清单）后台照起对账，且不 break 拦后面两封业务信，三封一次送完
+        # 2. 交接轮跑完后后台起对账，进入 reconciling 5 分钟短压期：不抢跑后面两封业务信，等对账回来先补漏
         seen_prompts = []
 
         def fake_turns(prompt, cwd, model, timeout, sid=None, on_line=None):
@@ -150,18 +150,18 @@ class TestHandoverGuard(Case):
                 mock.patch.object(ext, 'start_detached', return_value=5678) as ds_spawn:
             self.assertEqual(agyrun.run_loop('food', now=130.0), 0)
 
-        self.assertEqual(len(seen_prompts), 3)
+        self.assertEqual(len(seen_prompts), 1)
         self.assertIn('第一轮先写接手清单', seen_prompts[0])
-        self.assertEqual(seen_prompts[1], '业务信1：核对坚果热量表')
-        self.assertEqual(seen_prompts[2], '业务信2：导出本周台账')
-        self.assertEqual(mail.pending_mails('food'), [])
+        self.assertEqual(len(mail.pending_mails('food')), 2)
         self.assertEqual(ds_spawn.call_count, 1)
         self.assertEqual(agyrun.read_state('food').get('handover_stage'), 'reconciling')
 
-        # 3. 对账在跑期间新来业务信：deliver_tick 和 run_loop 照常送，绝不拦信
+        # 3. 对账短压 5 分钟内新来业务信不提前拉起 agy-run；超过 5 分钟自动放行防卡死
         mail.enqueue('food', '对账期间的新业务信', sender='老板', now=150.0)
         with mock.patch.object(ext, 'start_detached', return_value=6000) as spawn_mid:
-            self.assertIn(('agy-run', 'food'), mail.deliver_tick(now=160.0))
+            self.assertEqual(mail.deliver_tick(now=160.0), [])
+            self.assertEqual(spawn_mid.call_count, 0)
+            self.assertIn(('agy-run', 'food'), mail.deliver_tick(now=130.0 + agyrun.RECONCILE_HOLD_SECONDS + 1.0))
             self.assertEqual(spawn_mid.call_count, 1)
 
         # 4. 流式直写防竞态：光有 交接对账.md 或临时输出文件、没有完成标记时，deliver_tick 绝不把半截文件当完成投出
@@ -241,11 +241,11 @@ class TestHandoverGuard(Case):
         self.assertEqual(mail.pending_mails('tob'), [])
 
         with mock.patch.object(ext, 'start_detached', return_value=7778):
-            self.assertEqual(mail.deliver_tick(now=520.0 + 39 * 60), [])
+            self.assertEqual(mail.deliver_tick(now=520.0 + agyrun.RECONCILE_TIMEOUT - 60), [])
         self.assertEqual(agyrun.read_state('tob').get('handover_stage'), 'reconciling')
 
         with mock.patch.object(ext, 'start_detached', return_value=7779):
-            acts_timeout = mail.deliver_tick(now=520.0 + 40 * 60 + 1)
+            acts_timeout = mail.deliver_tick(now=520.0 + agyrun.RECONCILE_TIMEOUT + 1)
         self.assertIn(('agy-run', 'tob'), acts_timeout)
         self.assertEqual(agyrun.read_state('tob').get('handover_stage', ''), '')
         tob_mails = [m for _, m in mail.pending_mails('tob')]
@@ -291,6 +291,9 @@ class TestHandoverGuard(Case):
 
     def test_end_to_end_reconcile_with_fake_dsh_via_assist_deepseek(self):
         import time as _time
+        # 模拟 Grok 失败触发自动回退到 DeepSeek 端到端链路
+        self.fake('grok_rc', '1')
+        self.fake('grok_stderr', 'grok temporary failure\n')
         self.fake('deepseek_stdout', '核对发现：接手清单漏记了酸奶糖分上限 8.5g。\n')
         self.fake('deepseek_stderr', '')
         food_sid = roster.by_id(roster.load(), 'food')['sid']
@@ -301,7 +304,7 @@ class TestHandoverGuard(Case):
         roster.update(lambda d: next(x for x in d['depts'] if x['name'] == '数据专项组').update(engine='Agy'))
         now = _time.time()
         self.assertEqual(agyrun.align_person('food', now=now)[0], 'aligned')
-        mail.enqueue('food', '交接期不挡路的业务信', sender='老板', now=now + 1)
+        mail.enqueue('food', '交接期等待补漏的业务信', sender='老板', now=now + 1)
         ran_prompts = []
 
         def write_checklist(prompt, cwd, model, timeout, sid=None, on_line=None):
@@ -315,8 +318,8 @@ class TestHandoverGuard(Case):
 
         with mock.patch.object(ext, 'agy_stream_turn', side_effect=write_checklist):
             self.assertEqual(agyrun.run_loop('food', now=now + 2), 0)
-        self.assertEqual(len(ran_prompts), 2)
-        self.assertEqual(ran_prompts[1], '交接期不挡路的业务信')
+        # 写完清单进入 reconciling 5 分钟短压：业务信暂留信箱，等对账回来先补漏
+        self.assertEqual(len(ran_prompts), 1)
         mail.enqueue('food', '对账期间新进箱的业务信', sender='老板', now=now + 2.5)
 
         done_f = agyrun.reconcile_done_file('food')
@@ -328,15 +331,18 @@ class TestHandoverGuard(Case):
         self.assertTrue(done_f.is_file())
         marker1 = json.loads(done_f.read_text(encoding='utf-8'))
         self.assertEqual(marker1['rc'], 0)
+        self.assertEqual(marker1['reviewer'], 'deepseek')
         self.assertEqual(marker1['handover_id'], agyrun.read_state('food').get('handover_id'))
 
         with mock.patch.object(ext, 'start_detached', return_value=9100):
             acts = mail.deliver_tick(now=_time.time() + 3)
         self.assertIn(('agy-run', 'food'), acts)
         pending = [m for _, m in mail.pending_mails('food')]
-        self.assertEqual([m['kind'] for m in pending], ['handover', 'mail'])
+        self.assertEqual([m['kind'] for m in pending], ['handover', 'mail', 'mail'])
+        self.assertIn('DeepSeek（Grok 对账失败已自动回退）', pending[0]['text'])
         self.assertIn('漏记了酸奶糖分上限 8.5g', pending[0]['text'])
-        self.assertEqual(pending[1]['text'], '对账期间新进箱的业务信')
+        self.assertEqual(pending[1]['text'], '交接期等待补漏的业务信')
+        self.assertEqual(pending[2]['text'], '对账期间新进箱的业务信')
 
         # 同一个人第二次交接（即使旧 交接对账.md 已存在、且本轮没写出接手清单.md）：唯一路径不撞 --out 已存在，改拿 prev-full.md 对岗位文件
         for f_p, _ in mail.pending_mails('food'):

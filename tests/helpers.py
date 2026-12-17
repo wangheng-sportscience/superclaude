@@ -23,6 +23,7 @@ class Case(unittest.TestCase):
             'COMPANY_CLAUDE_CONFIG': self.tmp / 'claude.json',   # 不存在的文件：测试不读老板真实的组织登录状态
             'COMPANY_DSH': REPO / 'tests' / 'fakes' / 'dsh',   # 也起不了真的 DeepSeek 框架
             'COMPANY_DSH_HOME': self.tmp / 'dsh-home',
+            'COMPANY_GROK': REPO / 'tests' / 'fakes' / 'grok',
             'COMPANY_AGY': self.tmp / 'agy',   # 包装脚本：产品代码清了环境变量，FAKE_DIR 只能写死在这里
             'COMPANY_AGY_SETTINGS': self.tmp / 'agy-settings.json',
             'COMPANY_AGY_USAGE_REFRESH': '/usr/bin/python3 %s' % (REPO / 'tests' / 'fakes' / 'agy_refresh'),

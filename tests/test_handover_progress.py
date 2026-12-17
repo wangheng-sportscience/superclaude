@@ -65,8 +65,8 @@ class TestHandoverProgress(Case):
                 mock.patch.object(ext, 'start_detached', return_value=5001):
             self.assertEqual(agyrun.run_loop('food', now=160.0), 0)
 
-        # 第 2 步：reconciling -> DeepSeek 对账（起点仍为 handover_at=100.0）
-        self.assertEqual(agyrun.handover_progress('food', now=352.0), (2, 3, 'DeepSeek 对账', 252))
+        # 第 2 步：reconciling -> 交接对账（起点仍为 handover_at=100.0）
+        self.assertEqual(agyrun.handover_progress('food', now=352.0), (2, 3, '交接对账', 252))
 
         hid = agyrun.read_state('food')['handover_id']
         raw_out = agyrun.reconcile_raw_out_file('food', hid)
@@ -115,7 +115,7 @@ class TestHandoverProgress(Case):
         agyrun.update_state('app', handover_stage='reconciling', handover_id='hidmax', handover_at=1000.0)
         before_raw = agyrun._state_path('app').read_text(encoding='utf-8')
         self.assertEqual(agyrun.handover_progress('app', now=1000.0 + agyrun.HANDOVER_MAX_AGE),
-                         (2, 3, 'DeepSeek 对账', agyrun.HANDOVER_MAX_AGE))
+                         (2, 3, '交接对账', agyrun.HANDOVER_MAX_AGE))
         self.assertIsNone(agyrun.handover_progress('app', now=1000.0 + agyrun.HANDOVER_MAX_AGE + 1))
         self.assertEqual(agyrun._state_path('app').read_text(encoding='utf-8'), before_raw)
 
@@ -164,19 +164,19 @@ class TestHandoverProgress(Case):
         app = roster.by_id(roster.load(), 'app')
         snap = {'by_sid': {}, 'all': []}
 
-        # 1. 不忙说明页：size=(57, 40) 恰好 20 格，2/3 填充 (1 + 0.5)/3 = 10 格实心 + 10 格空心
+        # 1. 不忙说明页：size=(52, 40) 恰好 20 格，2/3 填充 (1 + 0.5)/3 = 10 格实心 + 10 格空心
         agyrun.update_state('app', handover_stage='reconciling', handover_id='hid2', handover_at=1000.0)
         with mock.patch.object(agyrun.time, 'time', return_value=1252.0):
-            lines_20, argv, up = pane.plan(app, snap, None, size=(57, 40))
+            lines_20, argv, up = pane.plan(app, snap, None, size=(52, 40))
         self.assertEqual((argv, up), (ext.argv_agy_open('app', wait=True), False))
-        self.assertEqual(render.plain(lines_20[0]), '交接中 ██████████░░░░░░░░░░ 2/3 DeepSeek 对账 · 4m12s')
-        self.assertEqual(render.plain(lines_20[1]), '旧对话已导出，新一任读完、DeepSeek 对完、补完漏就接手完成；期间别给它派新活。')
+        self.assertEqual(render.plain(lines_20[0]), '交接中 ██████████░░░░░░░░░░ 2/3 交接对账 · 4m12s')
+        self.assertEqual(render.plain(lines_20[1]), '旧对话已导出，新一任读完、对完账、补完漏就接手完成；期间别给它派新活。')
         self.assertIn('这是一个 Agy 岗位会话，现在的状态：交接 2/3 · 4m。', '\n'.join(lines_20))
 
         # 2. 宽窗口最长 30 格，窄窗口随宽度缩放；1/3 -> 5/30，2/3 -> 15/30，3/3 -> 25/30
         with mock.patch.object(agyrun.time, 'time', return_value=1252.0):
             lines_wide, _, _ = pane.plan(app, snap, None, size=(120, 40))
-            lines_narrow, _, _ = pane.plan(app, snap, None, size=(48, 40))
+            lines_narrow, _, _ = pane.plan(app, snap, None, size=(43, 40))
         p_wide = render.plain(lines_wide[0])
         p_narrow = render.plain(lines_narrow[0])
         self.assertEqual((p_wide.count('█'), p_wide.count('░')), (15, 15))
@@ -196,7 +196,7 @@ class TestHandoverProgress(Case):
             self.assertEqual((p_step1.count('█'), p_step1.count('░')), (5, 25))
             self.assertTrue(p_step1.endswith(' 1/3 读旧对话写清单 · 25s'), p_step1)
             self.assertEqual(render.plain(busy_lines_1[1]),
-                             '旧对话已导出，新一任读完、DeepSeek 对完、补完漏就接手完成；期间别给它派新活。')
+                             '旧对话已导出，新一任读完、对完账、补完漏就接手完成；期间别给它派新活。')
             self.assertIn('这是一个 Agy 会话，正在后台跑一轮（交接 1/3 · 25s）。', '\n'.join(busy_lines_1))
             self.assertIn('  正在读取 prev-full.md', busy_lines_1)
 

@@ -179,12 +179,37 @@ def _preflight_agy(model_override: Optional[str], now: float, dry_run: bool = Fa
         problems.append('查不到 agy 登录状态：%s' % e)
 
     use_model, mq_problems, has_data = agy_model_quota(model_override, now)
+    refreshed = False
     if not dry_run and not mq_problems and not has_data:
         if agy.refresh_usage(now=now):
+            refreshed = True
             use_model, mq_problems, has_data = agy_model_quota(model_override, now)
     problems += mq_problems
     if not mq_problems and not has_data:
         hints.append('提示：agy 额度查不准（未读到 %s 所在桶额度数据，已放行；可运行 `superclaude agy-usage` 核对）' % (use_model or 'agy',))
+    if not model_override:
+        try:
+            doc_p = roster.load()
+            planned_set = []
+            for p in doc_p.get('people', ()):
+                pm = roster.planned_agy_model(doc_p, p)
+                if pm and pm != use_model and pm not in planned_set:
+                    planned_set.append(pm)
+            for pm in planned_set:
+                _, pm_probs, pm_has = agy_model_quota(pm, now)
+                if not dry_run and not pm_probs and not pm_has and not refreshed:
+                    if agy.refresh_usage(now=now):
+                        refreshed = True
+                        _, pm_probs, pm_has = agy_model_quota(pm, now)
+                for pr in pm_probs:
+                    if pr not in problems:
+                        problems.append(pr)
+                if not pm_probs and not pm_has:
+                    h = '提示：agy 额度查不准（未读到 %s 所在桶额度数据，已放行；可运行 `superclaude agy-usage` 核对）' % pm
+                    if h not in hints:
+                        hints.append(h)
+        except roster.LOAD_ERRORS:
+            pass
 
     if not taskbar_alive(now):
         problems.append('任务栏没开着（最近两分钟无刷新心跳；接替期间轮转靠任务栏驱动，请先打开 superclaude）')

@@ -46,18 +46,23 @@ def _fresh():
     return roster.load(), snap
 
 
-def restored_claude_config(p: dict) -> tuple:
-    """从 Agy 换回 Claude 时还原切走前保存的 Claude model / effort；原本就在 Claude 上则保持现值。"""
+def restored_claude_config(p: dict, doc: Optional[dict] = None) -> tuple:
+    """从 Agy 换回 Claude 时优先按花名册 models 规划配置，未配字段回退切走前保存的 Claude model / effort；原本就在 Claude 上则保持现值、缺项再走规划。"""
     from . import agy
+    plan_m, plan_e = roster.planned_claude_config(doc, p)
     if p.get('engine', 'Claude') == 'Claude' and 'claude_model' not in p:
         m = p.get('model')
         if m and agy.is_agy_model(m):
-            m = roster.DEFAULT_MODEL.get(p.get('role'), 'sonnet')
-        return m, p.get('effort')
-    cm = p.get('claude_model')
+            m = None
+        m = m or plan_m or roster.DEFAULT_MODEL.get(p.get('role'), 'sonnet')
+        e = p.get('effort') or plan_e
+        return m, e
+    cm = plan_m or p.get('claude_model')
     if not cm or agy.is_agy_model(cm):
         cm = roster.DEFAULT_MODEL.get(p.get('role'), 'sonnet')
-    if 'claude_effort' in p:
+    if plan_e is not None:
+        ce = plan_e
+    elif 'claude_effort' in p:
         ce = p.get('claude_effort') or None
     else:
         ce = 'high' if p.get('role') == 'staff' else None
@@ -169,7 +174,7 @@ def _handoff(p, snap, me, force: bool = False, from_run_loop: bool = False) -> t
         hid = agyrun.new_handover_id() if has_full else ''
         report = posts.new_report_path(p['id'])
         pinned_model = p.get('model') if agy.is_agy_model(p.get('model')) else None
-        use_model = agy.resolve_model(pinned_model)
+        use_model = agy.resolve_model(pinned_model, roster.planned_agy_model(doc_now, p))
         extra = LEADER_EXTRA.format(roster=paths.roster_file()) if p['role'] == 'leader' else ''
         notes = []
         if tail_file:
@@ -231,7 +236,7 @@ def _handoff(p, snap, me, force: bool = False, from_run_loop: bool = False) -> t
         return 0, msg
 
     old = s.get('name') or p.get('session') or (sid[:8] if sid else 'agy')
-    c_model, c_effort = restored_claude_config(p)
+    c_model, c_effort = restored_claude_config(p, doc=doc_now)
     tail_note_c = ''
     if cur_eng == 'Agy':
         from . import agyrun, mail

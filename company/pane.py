@@ -136,7 +136,7 @@ def _report_lines(report, size=None, budget=None):
     return out + content
 
 
-HANDOVER_NOTE = '旧对话已导出，新一任读完、DeepSeek 对完、补完漏就接手完成；期间别给它派新活。'
+HANDOVER_NOTE = '旧对话已导出，新一任读完、对完账、补完漏就接手完成；期间别给它派新活。'
 
 
 def _handover_lines(hp: tuple, columns: int) -> list:
@@ -203,13 +203,15 @@ def plan(person, snap, report, size=None, doc=None):
         now_txt = status.of(person, snap, report)[1]
         if agyrun.is_busy(person['id']):
             tail = agyrun.read_turn_log_tail(person['id'], 12)
-            lines = ['这是一个 Agy 会话，正在后台跑一轮（%s）。' % now_txt, '',
-                     '按回车：先看这一轮的实时日志，这一轮一结束自动打开 Agy 界面（退出 Agy 后自动回到这里）。']
+            enter_hint = ('按回车：查看实时交接进度（不会打断后台对账，Ctrl+C 随时返回），交接完自动打开 Agy 界面。'
+                          if hp else '按回车：先看这一轮的实时日志，这一轮一结束自动打开 Agy 界面（退出 Agy 后自动回到这里）。')
+            lines = ['这是一个 Agy 会话，正在后台跑一轮（%s）。' % now_txt, '', enter_hint]
             if tail:
                 lines += ['', '最近进展：'] + ['  ' + x for x in tail]
         else:
-            lines = ['这是一个 Agy 岗位会话，现在的状态：%s。' % now_txt, '',
-                     '按回车，直接打开它的 Agy 交互界面（带 --mode auto --remote-control，手机/网页 antigravity.google.com 同步可看）。']
+            enter_hint = ('按回车：查看实时交接进度（不会打断后台对账，Ctrl+C 随时返回），交接完自动打开 Agy 界面。'
+                          if hp else '按回车，直接打开它的 Agy 交互界面（带 --mode auto --remote-control，手机/网页 antigravity.google.com 同步可看）。')
+            lines = ['这是一个 Agy 岗位会话，现在的状态：%s。' % now_txt, '', enter_hint]
             why = str(st.get('last_error') or '')
             if why.startswith(agyrun.SKIPPED_BACK):   # 任务栏只放得下短句，原因整句在这
                 lines.insert(1, why)
