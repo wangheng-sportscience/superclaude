@@ -305,9 +305,10 @@ class TestTaskD(Case):
 
     def test_7_agy_capitalized_across_all_taskbar_display_strings(self):
         rows = render.build_rows(roster.people(roster.load()), {'by_sid': {}, 'all': []}, {})
-        logo_p = render.plain(render.render_line(rows[2], 36, None, False))
+        logo_row = next(r for r in rows if r.get('text') == 'Claude × Agy')
+        logo_p = render.plain(render.render_line(logo_row, 36, None, False))
         self.assertIn('Claude × Agy', logo_p)
-        self.assertIn('Claude×Agy', render.plain(render.render_line(rows[2], 18, None, False)))
+        self.assertIn('Claude×Agy', render.plain(render.render_line(logo_row, 18, None, False)))
 
         # Claude 模式分界线下方 Agy 两桶名称
         now = 1797400000.0

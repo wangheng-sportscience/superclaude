@@ -27,51 +27,50 @@ def fg(name):
     return '\x1b[38;2;%sm' % FG.get(name, name)
 
 
-def _bg(rgb):
-    return '\x1b[48;2;%sm' % rgb
-
-
 _PX_C, _PX_C2, _PX_G = '250;179;135', '230;130;95', '249;226;175'
 _PX_A, _PX_A2, _PX_M = '137;220;235', '137;180;250', '203;166;247'
-_PX_E, _PX_D = '245;248;255', '30;30;46'
 
 
 def _mascot(slot):
-    """6×6 双核像素吉祥物（左暖橙 Claude × 右冰青 Agy，3 行半块字符渲染，显示宽度恒为 6 列）。"""
+    """Claude 像素小螃蟹头戴冰青小王冠 ▗✦▖、右钳握 Agy ✦ 星杖（4 行，含左右留白恒占 11 列）。"""
     if slot == 0:
-        return fg(_PX_C) + '▄█▄' + fg(_PX_A) + '▄█▄' + RST
+        return '    ' + fg(_PX_A2) + '▗' + fg(_PX_A) + '✦' + fg(_PX_A2) + '▖' + RST + '    '
     if slot == 1:
-        return (fg(_PX_C) + _bg(_PX_C2) + '▀' + fg(_PX_E) + _bg(_PX_C) + '▀' + fg(_PX_D) + _bg(_PX_C) + '▀'
-                + fg(_PX_D) + _bg(_PX_A) + '▀' + fg(_PX_E) + _bg(_PX_A) + '▀' + fg(_PX_A) + _bg(_PX_A2) + '▀' + RST)
-    return ' ' + fg(_PX_C2) + '█' + fg(_PX_C) + '▀' + fg(_PX_A) + '▀' + fg(_PX_A2) + '█' + RST + ' '
+        return '  ' + fg(_PX_C2) + '▐▛███▜▌' + fg(_PX_A) + '✦' + RST + ' '
+    if slot == 2:
+        return ' ' + fg(_PX_C2) + '▝▜█████▛' + fg(_PX_A2) + '│' + RST + ' '
+    return '   ' + fg(_PX_C2) + '▘▘ ▝▝' + RST + '   '
 
 
 def _render_header(row, width):
     slot = row.get('slot', 0)
     right = row.get('right', '')
     wait = row.get('wait', '')
-    split = bool(row.get('stale') and wait and 21 + 1 + dw(right) + 1 > width)
+    split = bool(row.get('stale') and wait and 23 + 1 + dw(right) + 1 > width)
     if slot == 0:
+        return (_mascot(0) + ' ' * (width - 11)) if width >= 23 else ' ' * max(0, width)
+    if slot == 1:
         badge = wait if split else right
-        if width >= 22 and (not badge or 21 + 1 + dw(badge) + 1 <= width):
+        if width >= 24 and (not badge or 23 + 1 + dw(badge) + 1 <= width):
             brand = (BOLD + fg(_PX_C) + 'Super' + fg(_PX_G) + 'Com' + fg(_PX_A) + 'pa' + fg(_PX_A2) + 'ny' + RST)
             rtxt = (badge + ' ') if badge else ''
             rcol = 'hot' if badge == '状态可能过期' else 'wait'
-            return '  ' + _mascot(0) + ' ' + brand + ' ' * (width - 21 - dw(rtxt)) + (fg(rcol) + rtxt + RST if rtxt else '')
+            return _mascot(1) + brand + ' ' * (width - 23 - dw(rtxt)) + (fg(rcol) + rtxt + RST if rtxt else '')
         if right:
             rtxt = clip(right, max(0, width - 1))
             rtxt = (rtxt + ' ') if rtxt else ''
             return ' ' * (width - dw(rtxt)) + fg('wait') + rtxt + RST
         return BOLD + fg(_PX_C) + pad(' SuperCompany', width) + RST
-    if slot == 1:
-        if width >= 21:
+    if slot == 2:
+        if width >= 23:
             sub = BOLD + fg(_PX_C) + 'Claude' + UNBOLD + fg(_PX_M) + ' × ' + BOLD + fg(_PX_A) + 'Agy' + RST
-            extra = '状态可能过期 ' if (split and 21 + 1 + dw('状态可能过期 ') <= width) else ''
-            return '  ' + _mascot(1) + ' ' + sub + ' ' * (width - 21 - dw(extra)) + (fg('hot') + extra + RST if extra else '')
+            extra = ('状态可能过期 ' if 23 + 1 + dw('状态可能过期 ') <= width
+                     else '状态可能过期' if 23 + 1 + dw('状态可能过期') <= width else '') if split else ''
+            return _mascot(2) + sub + ' ' * (width - 23 - dw(extra)) + (fg('hot') + extra + RST if extra else '')
         return fg(_PX_M) + pad(' Claude×Agy', width) + RST
-    if width >= 21:
+    if width >= 23:
         bar = fg(_PX_C) + '━━━━━' + fg(_PX_M) + '·' + fg(_PX_A) + '━━━━━━' + RST
-        return '  ' + _mascot(2) + ' ' + bar + ' ' * (width - 21)
+        return _mascot(3) + bar + ' ' * (width - 23)
     return fg('off') + '─' * max(0, width) + RST
 
 
@@ -115,9 +114,10 @@ def build_rows(people, snap, reports, outside=0, disk_alert=''):
     right = ('状态可能过期' + (' · ' + wait_txt if wait_txt else '')) if stale else wait_txt
     rows = [
         {'kind': 'blank'},   # 12-16 老板：像素标志不要顶到边框上
-        {'kind': 'head', 'text': 'SuperCompany', 'right': right, 'wait': wait_txt, 'stale': stale},
-        {'kind': 'logo', 'slot': 1, 'text': 'Claude × Agy', 'right': right, 'wait': wait_txt, 'stale': stale},
-        {'kind': 'logo', 'slot': 2, 'text': '', 'right': right},
+        {'kind': 'logo', 'slot': 0, 'text': '', 'right': right},
+        {'kind': 'head', 'slot': 1, 'text': 'SuperCompany', 'right': right, 'wait': wait_txt, 'stale': stale},
+        {'kind': 'logo', 'slot': 2, 'text': 'Claude × Agy', 'right': right, 'wait': wait_txt, 'stale': stale},
+        {'kind': 'logo', 'slot': 3, 'text': '', 'right': right},
         {'kind': 'blank'},   # 12-16 老板：像素标志和下面的列表挨得太近
     ]
     if disk_alert:

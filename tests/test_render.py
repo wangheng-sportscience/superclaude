@@ -16,7 +16,7 @@ class TestRender(Case):
 
     def test_row_order(self):
         kinds = [(r['kind'], r.get('text', '')) for r in self.rows(outside=2)]
-        self.assertEqual(kinds[:11], [('blank', ''), ('head', 'SuperCompany'), ('logo', 'Claude × Agy'), ('logo', ''), ('blank', ''),   # 像素标志上下各空一行
+        self.assertEqual(kinds[:12], [('blank', ''), ('logo', ''), ('head', 'SuperCompany'), ('logo', 'Claude × Agy'), ('logo', ''), ('blank', ''),   # 像素标志上下各空一行
                                      ('person', '总裁办公室'), ('blank', ''),
                                      ('dept', 'App 开发部'), ('person', 'leader'), ('person', 'iOS'), ('person', '美术')])
         self.assertEqual(kinds[-2:], [('blank', ''), ('outside', '任务栏以外还有 2 个在等你')])
@@ -26,36 +26,38 @@ class TestRender(Case):
     def test_supercompany_pixel_logo_header_colors_and_widths(self):
         rows = self.rows(outside=2)
         self.assertEqual(render.render_line(rows[0], 36, 'app', False), '')
-        h0, h1, h2 = (render.render_line(rows[i], 36, 'app', False) for i in range(1, 4))
-        p0, p1, p2 = render.plain(h0), render.plain(h1), render.plain(h2)
-        self.assertEqual((render.dw(p0), render.dw(p1), render.dw(p2)), (36, 36, 36))
-        self.assertTrue(p0.startswith('  ▄█▄▄█▄ SuperCompany '), p0)
-        self.assertIn('等你回话 3', p0)
-        self.assertTrue(p1.startswith('  ▀▀▀▀▀▀ Claude × Agy'), p1)
-        self.assertTrue(p2.startswith('   █▀▀█ '), p2)
-        self.assertIn('\x1b[48;2;', h1)   # 半块像素双色前景+背景渲染
-        # 无右侧徽标时门槛：slot 0 在 22 列起走宽版（21 列走窄版），slot 1/2 在 21 列起走宽版（20 列走窄版）
+        h0, h1, h2, h3 = (render.render_line(rows[i], 36, 'app', False) for i in range(1, 5))
+        p0, p1, p2, p3 = render.plain(h0), render.plain(h1), render.plain(h2), render.plain(h3)
+        self.assertEqual((render.dw(p0), render.dw(p1), render.dw(p2), render.dw(p3)), (36, 36, 36, 36))
+        self.assertEqual(p0, '    ▗✦▖' + ' ' * 29)
+        self.assertTrue(p1.startswith('  ▐▛███▜▌✦ SuperCompany '), p1)
+        self.assertIn('等你回话 3', p1)
+        self.assertTrue(p2.startswith(' ▝▜█████▛│ Claude × Agy'), p2)
+        self.assertTrue(p3.startswith('   ▘▘ ▝▝   ━━━━━·━━━━━━'), p3)
+        # 无右侧徽标时门槛：slot 1 在 24 列起走宽版（23 列走窄版），slot 0/2/3 在 23 列起走宽版（22 列走窄版）
         self.snap['by_sid'] = {}
         clean_rows = self.rows(outside=0)
-        self.assertTrue(render.plain(render.render_line(clean_rows[1], 21, None, False)).startswith(' SuperCompany'))
-        self.assertEqual(render.plain(render.render_line(clean_rows[1], 22, None, False)), '  ▄█▄▄█▄ SuperCompany ')
-        self.assertTrue(render.plain(render.render_line(clean_rows[2], 20, None, False)).startswith(' Claude×Agy'))
-        self.assertEqual(render.plain(render.render_line(clean_rows[2], 21, None, False)), '  ▀▀▀▀▀▀ Claude × Agy')
-        self.assertEqual(render.plain(render.render_line(clean_rows[3], 20, None, False)), '─' * 20)
-        self.assertTrue(render.plain(render.render_line(clean_rows[3], 21, None, False)).startswith('   █▀▀█ '))
-        for width in (1, 5, 10, 19, 20, 21, 22, 24, 36, 60):
-            for r in clean_rows[1:4]:
+        self.assertEqual(render.plain(render.render_line(clean_rows[1], 22, None, False)), ' ' * 22)
+        self.assertEqual(render.plain(render.render_line(clean_rows[1], 23, None, False)), '    ▗✦▖' + ' ' * 16)
+        self.assertTrue(render.plain(render.render_line(clean_rows[2], 23, None, False)).startswith(' SuperCompany'))
+        self.assertEqual(render.plain(render.render_line(clean_rows[2], 24, None, False)), '  ▐▛███▜▌✦ SuperCompany ')
+        self.assertTrue(render.plain(render.render_line(clean_rows[3], 22, None, False)).startswith(' Claude×Agy'))
+        self.assertEqual(render.plain(render.render_line(clean_rows[3], 23, None, False)), ' ▝▜█████▛│ Claude × Agy')
+        self.assertEqual(render.plain(render.render_line(clean_rows[4], 22, None, False)), '─' * 22)
+        self.assertEqual(render.plain(render.render_line(clean_rows[4], 23, None, False)), '   ▘▘ ▝▝   ━━━━━·━━━━━━')
+        for width in (1, 5, 10, 19, 22, 23, 24, 25, 36, 60):
+            for r in clean_rows[1:5]:
                 self.assertEqual(render.dw(render.plain(render.render_line(r, width, None, False))), width)
-        # 同时状态过期 + 有人等：第 1 行保住 SuperCompany 与等你回话，第 2 行显示状态可能过期
+        # 同时状态过期 + 有人等：head 行保住 SuperCompany 与等你回话，下一行显示状态可能过期
         self.snap['by_sid'] = {'fef073ee-474b-5605-9d56-a3951a6df728': {'alive': True, 'busy': False, 'waiting': True, 'failed': False}}
         self.snap['stale'] = True
         srows = self.rows(outside=2)
-        sp0 = render.plain(render.render_line(srows[1], 36, 'app', False))
         sp1 = render.plain(render.render_line(srows[2], 36, 'app', False))
-        self.assertIn('SuperCompany', sp0); self.assertIn('等你回话 3', sp0)
-        self.assertIn('Claude × Agy', sp1); self.assertIn('状态可能过期', sp1)
-        for width in (1, 5, 10, 19, 20, 21, 22, 24, 36, 60):
-            for r in srows[1:4]:
+        sp2 = render.plain(render.render_line(srows[3], 36, 'app', False))
+        self.assertIn('SuperCompany', sp1); self.assertIn('等你回话 3', sp1)
+        self.assertIn('Claude × Agy', sp2); self.assertIn('状态可能过期', sp2)
+        for width in (1, 5, 10, 19, 22, 23, 24, 25, 36, 60):
+            for r in srows[1:5]:
                 self.assertEqual(render.dw(render.plain(render.render_line(r, width, None, False))), width)
 
     def test_outside_row_color_is_wait_only_when_someone_waits(self):
