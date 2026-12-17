@@ -125,27 +125,11 @@ class TestFixH(Case):
         lines_2 = mail._failed_log().read_text(encoding='utf-8').splitlines()
         self.assertEqual(len(lines_2), 2)
 
-    def test_h_3_handover_progress_bar_draws_at_least_two_cells_at_37_and_38_columns(self):
-        hp = (2, 3, 'DeepSeek 对账', 252)
-        for cols in (37, 38):
-            with self.subTest(cols=cols):
-                first = render.plain(pane._handover_lines(hp, cols)[0])
-                self.assertGreaterEqual(first.count('█') + first.count('░'), 2, first)
-                self.assertEqual((first.count('█'), first.count('░')), (1, 1), first)
-                self.assertLessEqual(2 + render.dw(first), cols, first)
-
-        # 10m05s（文字宽 34 列）在 38 列也至少画 2 格且不超宽
-        hp_10m = (2, 3, 'DeepSeek 对账', 605)
-        first_38 = render.plain(pane._handover_lines(hp_10m, 38)[0])
-        self.assertEqual(first_38.count('█') + first_38.count('░'), 2, first_38)
-        self.assertLessEqual(2 + render.dw(first_38), 38, first_38)
-
-        # 装不下 2 格的超窄窗格（<=36 列）退化为纯文字裁剪且不超宽
-        for cols in (20, 28, 34, 36):
-            with self.subTest(narrow=cols):
-                narrow_first = render.plain(pane._handover_lines(hp, cols)[0])
-                self.assertEqual(narrow_first.count('█') + narrow_first.count('░'), 0)
-                self.assertLessEqual(2 + render.dw(narrow_first), cols, narrow_first)
+    def test_h_3_taskbar_mini_handover_bar_formats_all_three_steps_compactly(self):
+        self.assertEqual(agyrun._fmt_handover_short((1, 3, '读旧对话写清单', 18)), '▰▱▱ 1/3 18s')
+        self.assertEqual(agyrun._fmt_handover_short((2, 3, '交接对账', 252)), '▰▰▱ 2/3 4m')
+        self.assertEqual(agyrun._fmt_handover_short((3, 3, '补漏', 605)), '▰▰▰ 3/3 10m')
+        self.assertFalse(hasattr(pane, '_handover_lines'))
 
     def test_h_8_human_facing_agy_capitalized_in_card_and_agyrun(self):
         # 1. card.py:124 下岗卡指路文案使用 Agy，命令字保持小写

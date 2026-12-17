@@ -126,26 +126,26 @@ class TestHandoverProgress(Case):
         ))
         app = roster.by_id(roster.load(), 'app')
 
-        # 1. 不到 1 分钟写秒；满 1 分钟按分钟取整；即便超过汇报宽限期也不报「没交汇报」
+        # 1. 不到 1 分钟写秒；满 1 分钟按分钟取整；左侧任务栏显示 3 格迷你进度条；超过汇报宽限期也不报「没交汇报」
         agyrun.update_state('app', handover_stage='wait_turn', handover_id='hid1', handover_at=1000.0)
         with mock.patch.object(agyrun.time, 'time', return_value=1018.0):
-            self.assertEqual(agyrun.status_of(app, None), ('busy', '交接 1/3 · 18s'))
+            self.assertEqual(agyrun.status_of(app, None), ('busy', '▰▱▱ 1/3 18s'))
         with mock.patch.object(agyrun.time, 'time', return_value=1060.0):
-            self.assertEqual(agyrun.status_of(app, None), ('busy', '交接 1/3 · 1m'))
+            self.assertEqual(agyrun.status_of(app, None), ('busy', '▰▱▱ 1/3 1m'))
 
-        # 2. 2/3 · 4m（4m12s 取整为 4m），且渲染成任务栏行带转圈符号、宽度精确等于 layout.SIDE
+        # 2. 2/3 · 4m（4m12s 取整为 4m），且渲染成任务栏行带转圈符号与迷你条、宽度精确等于 layout.SIDE
         agyrun.update_state('app', handover_stage='reconciling', handover_id='hid1', handover_at=1000.0)
         with mock.patch.object(agyrun.time, 'time', return_value=1252.0):
-            self.assertEqual(agyrun.status_of(app, None), ('busy', '交接 2/3 · 4m'))
+            self.assertEqual(agyrun.status_of(app, None), ('busy', '▰▰▱ 2/3 4m'))
             rows = render.build_rows(roster.people(roster.load()), {'by_sid': {}, 'all': []}, {})
         app_row = next(r for r in rows if r.get('pid') == 'app')
-        self.assertEqual((app_row['cat'], app_row['right']), ('busy', '交接 2/3 · 4m'))
+        self.assertEqual((app_row['cat'], app_row['right']), ('busy', '▰▰▱ 2/3 4m'))
         rendered_plain = render.plain(render.render_line(app_row, layout.SIDE, 'zongkong', False, tick=0))
         self.assertEqual(render.dw(rendered_plain), layout.SIDE)
         self.assertIn('⠋', rendered_plain)
-        self.assertIn('交接 2/3 · 4m', rendered_plain)
+        self.assertIn('▰▰▱ 2/3 4m', rendered_plain)
 
-        # 3. 拿着运行锁（is_busy=True）时，交接文字优先于其它 busy 文字（「在忙」）
+        # 3. 拿着运行锁（is_busy=True）时，交接迷你条优先于其它 busy 文字（「在忙」）
         mail.purge_residual('app')
         mail.enqueue('app', '【交接对账】请补漏', sender='系统交接', kind='handover', now=1260.0)
         agyrun.update_state('app', handover_stage='', handover_id='', handover_at=1000.0)
@@ -154,9 +154,9 @@ class TestHandoverProgress(Case):
         with open(str(lp), 'a') as fh:
             fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
             with mock.patch.object(agyrun.time, 'time', return_value=1305.0):
-                self.assertEqual(agyrun.status_of(app, None), ('busy', '交接 3/3 · 5m'))
+                self.assertEqual(agyrun.status_of(app, None), ('busy', '▰▰▰ 3/3 5m'))
 
-    def test_pane_plan_handover_progress_bar_both_busy_and_idle_and_width_scaling(self):
+    def test_pane_plan_handover_progress_bar_moved_out_of_pane_into_taskbar_hud(self):
         roster.update(lambda d: (
             next(x for x in d['depts'] if x['name'] == 'App 开发部').update(engine='Agy'),
             roster.by_id(d, 'app').update(engine='Agy', sid=AGY_SID),
@@ -164,25 +164,18 @@ class TestHandoverProgress(Case):
         app = roster.by_id(roster.load(), 'app')
         snap = {'by_sid': {}, 'all': []}
 
-        # 1. 不忙说明页：size=(52, 40) 恰好 20 格，2/3 填充 (1 + 0.5)/3 = 10 格实心 + 10 格空心
+        # 1. 不忙说明页：进度条不在对话说明屏里画，只在状态文字里体现，并保留回车看进度提示
         agyrun.update_state('app', handover_stage='reconciling', handover_id='hid2', handover_at=1000.0)
         with mock.patch.object(agyrun.time, 'time', return_value=1252.0):
-            lines_20, argv, up = pane.plan(app, snap, None, size=(52, 40))
+            lines, argv, up = pane.plan(app, snap, None, size=(80, 40))
         self.assertEqual((argv, up), (ext.argv_agy_open('app', wait=True), False))
-        self.assertEqual(render.plain(lines_20[0]), '交接中 ██████████░░░░░░░░░░ 2/3 交接对账 · 4m12s')
-        self.assertEqual(render.plain(lines_20[1]), '旧对话已导出，新一任读完、对完账、补完漏就接手完成；期间别给它派新活。')
-        self.assertIn('这是一个 Agy 岗位会话，现在的状态：交接 2/3 · 4m。', '\n'.join(lines_20))
+        joined = '\n'.join(render.plain(x) for x in lines)
+        self.assertNotIn('交接中 ', joined)
+        self.assertNotIn('██', joined)
+        self.assertIn('这是一个 Agy 岗位会话，现在的状态：▰▰▱ 2/3 4m。', joined)
+        self.assertIn('不会打断后台对账', joined)
 
-        # 2. 宽窗口最长 30 格，窄窗口随宽度缩放；1/3 -> 5/30，2/3 -> 15/30，3/3 -> 25/30
-        with mock.patch.object(agyrun.time, 'time', return_value=1252.0):
-            lines_wide, _, _ = pane.plan(app, snap, None, size=(120, 40))
-            lines_narrow, _, _ = pane.plan(app, snap, None, size=(43, 40))
-        p_wide = render.plain(lines_wide[0])
-        p_narrow = render.plain(lines_narrow[0])
-        self.assertEqual((p_wide.count('█'), p_wide.count('░')), (15, 15))
-        self.assertEqual(p_narrow.count('█') + p_narrow.count('░'), 11)
-
-        # 3. 忙说明页（is_busy=True）：最上面同样有这两行，且刷新时随步骤和时间变化
+        # 2. 忙说明页（is_busy=True）：同样不在顶部插大进度条，状态行显示迷你条且下方仍展示 turns.log 尾部
         agyrun.update_state('app', handover_stage='wait_turn', handover_id='hid2', handover_at=1000.0)
         tlog = paths.agy_state_dir('app') / 'turns.log'
         tlog.parent.mkdir(parents=True, exist_ok=True)
@@ -192,29 +185,17 @@ class TestHandoverProgress(Case):
             fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
             with mock.patch.object(agyrun.time, 'time', return_value=1025.0):
                 _, busy_lines_1, _, _, _ = pane._screen('app', size=(100, 40))
-            p_step1 = render.plain(busy_lines_1[0])
-            self.assertEqual((p_step1.count('█'), p_step1.count('░')), (5, 25))
-            self.assertTrue(p_step1.endswith(' 1/3 读旧对话写清单 · 25s'), p_step1)
-            self.assertEqual(render.plain(busy_lines_1[1]),
-                             '旧对话已导出，新一任读完、对完账、补完漏就接手完成；期间别给它派新活。')
-            self.assertIn('这是一个 Agy 会话，正在后台跑一轮（交接 1/3 · 25s）。', '\n'.join(busy_lines_1))
+            joined_b1 = '\n'.join(render.plain(x) for x in busy_lines_1)
+            self.assertNotIn('交接中 ', joined_b1)
+            self.assertIn('这是一个 Agy 会话，正在后台跑一轮（▰▱▱ 1/3 25s）。', joined_b1)
             self.assertIn('  正在读取 prev-full.md', busy_lines_1)
 
-            # 推进到第 3 步补漏并再次刷新 _screen：进度条与耗时跟着变
             mail.enqueue('app', '【交接对账】补漏项', sender='系统交接', kind='handover', now=1300.0)
             agyrun.update_state('app', handover_stage='', handover_id='', handover_at=1000.0)
             with mock.patch.object(agyrun.time, 'time', return_value=1305.0):
                 _, busy_lines_3, _, _, _ = pane._screen('app', size=(100, 40))
-            p_step3 = render.plain(busy_lines_3[0])
-            self.assertEqual((p_step3.count('█'), p_step3.count('░')), (25, 5))
-            self.assertTrue(p_step3.endswith(' 3/3 补漏 · 5m05s'), p_step3)
-
-        # 信挪入 done/ 交接完成后再刷新：顶部两行消失
-        for f_p, _ in mail.pending_mails('app'):
-            mail.move_mail(f_p, 'done')
-        with mock.patch.object(agyrun.time, 'time', return_value=1310.0):
-            _, done_lines, _, _, _ = pane._screen('app', size=(100, 40))
-        self.assertNotIn('交接中 ', '\n'.join(render.plain(x) for x in done_lines))
+            self.assertIn('这是一个 Agy 会话，正在后台跑一轮（▰▰▰ 3/3 5m）。',
+                          '\n'.join(render.plain(x) for x in busy_lines_3))
 
     def test_perf_not_in_handover_does_not_call_pending_mails_or_touch_mailbox(self):
         roster.update(lambda d: (

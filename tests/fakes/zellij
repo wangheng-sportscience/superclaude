@@ -31,6 +31,9 @@ if args[:1] == ['--version']:
     print(read('zj_version').strip() or 'zellij 0.44.3')
     sys.exit(0)
 
+if len(args) >= 2 and args[0] == '--session':
+    args = args[2:]
+
 if args[:1] == ['action']:
     act, rest = (args[1:2] or [''])[0], args[2:]
     if act == read('zj_fail_on').strip():   # 测试用开关：碰到这个 action 就以 1 退出

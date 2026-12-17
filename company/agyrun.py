@@ -32,6 +32,9 @@ HANDOVER_MAX_AGE = 2 * 3600
 HANDOVER_TURN_KINDS = ('handover', 'denied_followup', 'crash_notice')
 _HID_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
 RAN_ACTIVE_GRACE = 30.0
+IDLE_OPEN_RELEASE_SECONDS = 120   # 闲置且非当前页的交互 agy 窗口，有新信等送时至少空闲这么久才自动退回说明屏
+AUTO_RELEASE_COOLDOWN = 15.0
+AUTO_RELEASE_NOTE = '后台有新信，闲置窗口已自动退回说明屏交由后台处理（按回车可随时重新进入）。'
 TURN_LOG_MAX_BYTES = 20 * 1024 * 1024
 TURN_LOG_TAIL_BYTES = 256 * 1024
 
@@ -989,6 +992,45 @@ def mark_decision_refs(refs, delivered: bool, failed: bool = False,
     return missed
 
 
+def stop_idle_old_claude_sessions(person: dict, by_sid: dict) -> list:
+    """清理 old_sids 里已下岗、当前空闲且无人连接的旧 Claude 后台会话（只停进程不删记录，停不掉仅记日志不报错）。"""
+    if not isinstance(person, dict) or not isinstance(by_sid, dict):
+        return []
+    from . import mail, status
+    cur_sid = person.get('sid')
+    now_ts = time.time()
+    stopped, seen = [], set()
+    for old_sid in person.get('old_sids') or ():
+        if not isinstance(old_sid, str) or not old_sid or old_sid == cur_sid or old_sid in seen:
+            continue
+        seen.add(old_sid)
+        s = by_sid.get(old_sid)
+        if not isinstance(s, dict):
+            continue
+        job = s.get('job')
+        if not (s.get('alive') and s.get('kind') == 'background' and isinstance(job, str) and job):
+            continue
+        if s.get('busy') or s.get('waiting') or s.get('state') == 'working':
+            continue
+        if s.get('nostatus'):
+            last = status.last_active(old_sid)
+            if last is None or (now_ts - last) < 1800:
+                continue
+        raw_name = s.get('name') or person.get('session') or person.get('name') or ''
+        sname = raw_name if isinstance(raw_name, str) else ''
+        try:
+            att = ext.attached(job, sname, old_sid)
+            if att is not False:
+                continue
+            ext.stop(job)
+            stopped.append(job)
+        except Exception as e:
+            mail._append_failed_log('[%s] %s 清理空闲旧 Claude 会话 %s 失败：%s\n' % (
+                time.strftime('%m-%d %H:%M:%S', time.localtime(now_ts)),
+                person.get('id') or '', job, e))
+    return stopped
+
+
 def claude_switch_blocker(p: dict, s: dict, force_bg: bool = False) -> Optional[str]:
     """切往 Agy 前检查旧 Claude 会话是否可以现在切换；能切返回 None，否则返回暂不切换原因。"""
     if s.get('status') in ('busy', 'waiting'):
@@ -1052,6 +1094,9 @@ def align_unlocked(pid: str, force_bg: bool = False, model_override: Optional[st
                     ext.stop(s['job'])
                 except ext.ExtError as e:
                     return 'skip', '旧后台会话停不掉：%s' % e
+            stop_idle_old_claude_sessions(p, by_sid)
+        elif not snap0.get('stale'):
+            stop_idle_old_claude_sessions(p, snap0.get('by_sid') or {})
         tail_file = write_prev_tail(pid, sid, old_engine='Claude')
         full_file = write_prev_full(pid, sid)
         full_path = full_file or prev_full_file(pid)
@@ -1295,7 +1340,7 @@ def run_loop(pid: str, now=None) -> int:
                 return 0
             doc = roster.load()
             person = roster.by_id(doc, pid)
-            if not person or person.get('engine') != 'Agy':
+            if not person or person.get('role') == 'helper' or person.get('engine') != 'Agy':
                 return 0
             t0 = time.time() if now is None else float(now)
             update_state(pid, holder='run', pid=os.getpid(), started_at=t0, turn_kind='')
@@ -1715,6 +1760,138 @@ def _wait_for_handover(pid: str, person: dict) -> str:
             print('\n[交接进度 %d/%d · %s]' % (hp[0], hp[1], hp[2]), flush=True)
 
 
+def _agy_transcript_idle(sid: str, now_ts: float, min_idle: float) -> bool:
+    """判断交互 agy 会话记录是否已安静至少 min_idle 秒且停在已完成回答（无进行中工具调用）；读前后复核 mtime 防竞态。"""
+    if not roster.is_sid(sid):
+        return False
+    p = paths.agy_brain_dir() / sid / '.system_generated' / 'logs' / 'transcript.jsonl'
+    try:
+        with open(str(p), 'rb') as f:
+            st1 = os.fstat(f.fileno())
+            if now_ts - st1.st_mtime < min_idle:
+                return False
+            end = st1.st_size
+            parsed = None
+            for limit in (64 * 1024, 512 * 1024):
+                start = max(0, end - limit)
+                drop_first = False
+                if start > 0:
+                    f.seek(start - 1)
+                    drop_first = f.read(1) != b'\n'
+                    raw = f.read(end - start)
+                else:
+                    f.seek(0)
+                    raw = f.read(end)
+                lines = raw.decode('utf-8', errors='replace').splitlines()
+                if drop_first:
+                    lines = lines[1:]
+                non_empty = [ln.strip() for ln in lines if ln.strip()]
+                if not non_empty:
+                    continue
+                try:
+                    rec = json.loads(non_empty[-1])
+                except (ValueError, RecursionError):
+                    continue
+                parsed = rec if isinstance(rec, dict) else False
+                break
+        st2 = p.stat()
+    except OSError:
+        return False
+    if st2.st_mtime_ns != st1.st_mtime_ns or st2.st_size != st1.st_size or (now_ts - st2.st_mtime) < min_idle:
+        return False
+    if not isinstance(parsed, dict):
+        return False
+    return (parsed.get('type') == 'PLANNER_RESPONSE'
+            and parsed.get('status') == 'DONE'
+            and not parsed.get('tool_calls'))
+
+
+def _cmd_has_conv(tokens: list, sid: str) -> bool:
+    eq = '--conversation=' + sid
+    for i, tok in enumerate(tokens):
+        if tok == eq or (tok == '--conversation' and i + 1 < len(tokens) and tokens[i + 1] == sid):
+            return True
+    return False
+
+
+def try_release_idle_open(person: dict, st: dict, now: Optional[float] = None,
+                          tabs_cache: Optional[dict] = None, proc_cache: Optional[list] = None) -> bool:
+    """后台有新信待送且该人被闲置的非当前页任务栏交互 agy 占锁时，温和退出该交互 agy 退回说明屏释锁。"""
+    if not isinstance(person, dict) or not isinstance(st, dict):
+        return False
+    pid = person.get('id')
+    sid = person.get('sid')
+    if not isinstance(pid, str) or not pid or person.get('role') == 'helper' or not roster.is_sid(sid):
+        return False
+    if st.get('holder') != 'open':
+        return False
+    open_pid = st.get('pid')
+    if isinstance(open_pid, bool) or not isinstance(open_pid, int) or open_pid <= 1 or open_pid == os.getpid():
+        return False
+    sess = st.get('zellij_session')
+    if not isinstance(sess, str) or not sess.strip():
+        return False
+    now_ts = time.time() if now is None else float(now)
+    started_at = _valid_ts(st.get('started_at'))
+    if started_at is None or (now_ts - started_at) < IDLE_OPEN_RELEASE_SECONDS:
+        return False
+    last_rel_at = _valid_ts(st.get('auto_release_at'))
+    if st.get('auto_release_pid') == open_pid and last_rel_at is not None and 0 <= (now_ts - last_rel_at) < AUTO_RELEASE_COOLDOWN:
+        return False
+    # 先做廉价本地对话记录静置检查，再调外部 zellij / ps，避免无谓拖慢送信主锁
+    if not _agy_transcript_idle(sid, now_ts, IDLE_OPEN_RELEASE_SECONDS):
+        return False
+    if tabs_cache is not None and sess in tabs_cache:
+        tabs = tabs_cache[sess]
+    else:
+        tabs = ext.tabs_in_session(sess)
+        if tabs_cache is not None:
+            tabs_cache[sess] = tabs
+    if not tabs:
+        return False
+    tab_names = {name for name, _, _ in tabs}
+    active_names = {name for name, active, _ in tabs if active}
+    if pid not in tab_names or not active_names or pid in active_names:
+        return False
+    if proc_cache is not None and proc_cache:
+        procs = proc_cache[0]
+    else:
+        procs = ext.proc_table()
+        if proc_cache is not None:
+            proc_cache.append(procs)
+    if not procs:
+        return False
+    open_row = next((row for row in procs if row[0] == open_pid), None)
+    if open_row is None:
+        return False
+    open_tokens = open_row[2].split()
+    if not any(open_tokens[i:i + 2] == ['agy-open', pid] for i in range(len(open_tokens) - 1)):
+        return False
+    agy_children = [c_pid for c_pid, c_ppid, c_cmd in procs
+                    if c_ppid == open_pid and _cmd_has_conv(c_cmd.split(), sid)]
+    if len(agy_children) != 1:
+        return False
+    agy_pid = agy_children[0]
+    if any(ppid == agy_pid for _, ppid, _ in procs):
+        return False
+    marked = [False]
+
+    def _mark(cur_st):
+        if cur_st.get('holder') == 'open' and cur_st.get('pid') == open_pid:
+            cur_st['auto_release_pid'] = open_pid
+            cur_st['auto_release_at'] = now_ts
+            marked[0] = True
+
+    mutate_state(pid, _mark)
+    if not marked[0]:
+        return False
+    if ext.terminate_pid(agy_pid):
+        return True
+    mutate_state(pid, lambda cur_st: cur_st.update(auto_release_pid=0, auto_release_at=0.0)
+                 if cur_st.get('auto_release_pid') == open_pid else None)
+    return False
+
+
 def open_interactive(pid: str, force: bool = False, wait: bool = False) -> int:
     """superclaude agy-open <编号> [--force] [--wait]：对话位拿运行锁打开交互 agy 会话，退出后放锁并触发一次送达。
     --force 跳过「会话是不是在别处开着」及交接等待（查不准或强行插话的出口）；--wait 在后台正跑一轮或交接中时跟随日志等结束后自动进入。"""
@@ -1736,6 +1913,8 @@ def open_interactive(pid: str, force: bool = False, wait: bool = False) -> int:
     if not person:   # 编号不对：不给它建状态目录
         print('花名册里没有编号「%s」。' % pid)
         return OPEN_REFUSED
+    if person.get('role') == 'helper':
+        return _refuse_open(pid, '这是外包 Agent，请走任务栏外包入口或 superclaude assist。')
     if person.get('engine') != 'Agy':
         return _refuse_open(pid, '这个人现在不在 Agy 上。')
     st_pre = read_state(pid)
@@ -1811,7 +1990,9 @@ def open_interactive(pid: str, force: bool = False, wait: bool = False) -> int:
         note = '切回 Claude 结果不明，先核对花名册，再按 T 或 superclaude 重连 %s。' % pid if unsure else ''
         if note and sys.stdout.isatty():   # 终端里直接敲 agy-open 的也看得到（对话位里会被 TUI 盖掉，靠 open_note）
             print(note)
-        update_state(pid, holder='open', pid=os.getpid(), started_at=time.time(), open_note=note, turn_kind='')
+        pane_sess = (os.environ.get('ZELLIJ_SESSION_NAME') or '') if os.environ.get('COMPANY_PANE_PID') == pid else ''
+        update_state(pid, holder='open', pid=os.getpid(), started_at=time.time(), open_note=note, turn_kind='',
+                     zellij_session=pane_sess, auto_release_pid=0, auto_release_at=0.0)
         inter_rc = None
         try:
             cwd = write_agents_md(doc, person).parent
@@ -1892,12 +2073,24 @@ def open_interactive(pid: str, force: bool = False, wait: bool = False) -> int:
                             start_reconcile(pid)
                         elif h_pair[1].get('from') == '系统交接':
                             update_state(pid, handover_at=0.0)
+                update_state(pid, started_at=time.time())
             try:
                 inter_rc = ext.agy_interactive(cwd, use_model, sid)
             except KeyboardInterrupt:
                 inter_rc = 0
             if inter_rc in (-signal.SIGINT, 130):
                 inter_rc = 0
+            st_after_inter = read_state(pid)
+            rel_at = _valid_ts(st_after_inter.get('auto_release_at'))
+            was_auto_rel = (
+                st_after_inter.get('auto_release_pid') == os.getpid()
+                and (inter_rc in (-signal.SIGTERM, 143)
+                     or (inter_rc == 0 and rel_at is not None and 0 <= (time.time() - rel_at) <= 30.0))
+            )
+            if was_auto_rel:
+                inter_rc = 0
+                rel_note = (note + '\n' + AUTO_RELEASE_NOTE) if note else AUTO_RELEASE_NOTE
+                update_state(pid, open_note=rel_note)
             if inter_rc != 0:
                 prev_err = str(st_open.get('last_error') or '').strip()
                 why_tail = '；此前状态：%s' % prev_err if prev_err else '，可能会话已不存在或 Agy 启动异常'
@@ -1914,12 +2107,14 @@ def open_interactive(pid: str, force: bool = False, wait: bool = False) -> int:
                 had_quota = after.get('last_state') == 'quota' or after.get('quota_reset') is not None
                 if had_quota and not _release_quota_mails(pid, old_reset=after.get('quota_reset')):
                     q_err = (after.get('last_error') or '额度用完') if after.get('last_state') == 'quota' else '额度用完'
-                    update_state(pid, holder='', turn_kind='', failures=0, paused=False, last_state='quota', last_error=q_err, **end_kw)
+                    update_state(pid, holder='', turn_kind='', zellij_session='', auto_release_pid=0, auto_release_at=0.0,
+                                 failures=0, paused=False, last_state='quota', last_error=q_err, **end_kw)
                 else:
-                    update_state(pid, holder='', turn_kind='', failures=0, paused=False, last_state='ok', last_error='',
+                    update_state(pid, holder='', turn_kind='', zellij_session='', auto_release_pid=0, auto_release_at=0.0,
+                                 failures=0, paused=False, last_state='ok', last_error='',
                                  quota_reset=None, quota_bucket='', **end_kw)
             else:
-                update_state(pid, holder='', turn_kind='', **end_kw)
+                update_state(pid, holder='', turn_kind='', zellij_session='', auto_release_pid=0, auto_release_at=0.0, **end_kw)
             if inter_rc == 0:
                 try:   # 和 run_loop 轮末一样：对齐成功时 align_unlocked 自己清「本轮后换班」，换班真跑了才清
                     doc_a = roster.load()
@@ -1937,7 +2132,9 @@ def open_interactive(pid: str, force: bool = False, wait: bool = False) -> int:
 
 def _fmt_handover_short(hp: tuple) -> str:
     step, total, _, sec = hp
-    return '交接 %d/%d · %s' % (step, total, ('%ds' % sec) if sec < 60 else ('%dm' % (sec // 60)))
+    filled = max(0, min(total, int(step)))
+    bar = '▰' * filled + '▱' * max(0, int(total) - filled)
+    return '%s %d/%d %s' % (bar, step, total, ('%ds' % sec) if sec < 60 else ('%dm' % (sec // 60)))
 
 
 def status_of(person: dict, report) -> tuple:

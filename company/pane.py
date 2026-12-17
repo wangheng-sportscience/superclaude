@@ -136,21 +136,6 @@ def _report_lines(report, size=None, budget=None):
     return out + content
 
 
-HANDOVER_NOTE = '旧对话已导出，新一任读完、对完账、补完漏就接手完成；期间别给它派新活。'
-
-
-def _handover_lines(hp: tuple, columns: int) -> list:
-    step, total, label, sec = hp
-    prefix = '交接中 '
-    suffix = ' %d/%d %s · %s' % (step, total, label, '%ds' % sec if sec < 60 else '%dm%02ds' % divmod(sec, 60))
-    free = columns - 2 - render.dw(prefix) - render.dw(suffix)
-    n = min(30, free - 2) if free >= 4 else (2 if free >= 2 else 0)
-    if not n:
-        return [render.clip('交接中' + suffix, max(0, columns - 2)), HANDOVER_NOTE]
-    fill = max(0, min(n, int(round(n * (step - 0.5) / total))))
-    return [prefix + render.fg('busy') + '█' * fill + render.fg('off') + '░' * (n - fill) + render.RST + suffix, HANDOVER_NOTE]
-
-
 def _hold_claude(s_cur):
     return bool(s_cur and (
         s_cur.get('busy')
@@ -215,8 +200,6 @@ def plan(person, snap, report, size=None, doc=None):
             why = str(st.get('last_error') or '')
             if why.startswith(agyrun.SKIPPED_BACK):   # 任务栏只放得下短句，原因整句在这
                 lines.insert(1, why)
-        if hp:
-            lines = _handover_lines(hp, size[0]) + [''] + lines
         return finish(lines, ext.argv_agy_open(person['id'], wait=True), False)
     try:
         want_eng = roster.target_engine(roster.load() if doc is None else doc, person)
@@ -509,6 +492,7 @@ def run(pid):
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     signal.signal(signal.SIGHUP, lambda *_: sys.exit(0))
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    os.environ['COMPANY_PANE_PID'] = pid
     shown, note, fresh_screen = None, [], None
     try:   # 起子进程前的终端状态：claude attach 被 SIGKILL 或崩了，没机会退出 raw 模式、鼠标上报，回来要恢复
         tty0 = termios.tcgetattr(sys.stdin.fileno())

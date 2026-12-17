@@ -84,12 +84,26 @@ class TestRender(Case):
 
     def test_colors_by_role(self):
         by = {r['pid']: r for r in self.rows() if r['kind'] == 'person'}
-        self.assertIn(render.FG['lead'], render.render_line(by['app'], 36, None, False))
+        lead_line = render.render_line(by['app'], 36, None, False)
+        staff_line = render.render_line(by['app-ios'], 36, None, False)
         office = render.render_line(by['zongkong'], 36, None, False)
+        self.assertIn(render.FG['lead'], lead_line)
+        self.assertIn(render.ITALIC, lead_line)
+        self.assertIn(render.ITALIC, staff_line)
+        self.assertNotIn(render.ITALIC, office)
         self.assertIn(render.FG['console'], office); self.assertIn('\x1b[1m', office)
-        self.assertNotIn('\x1b[1m', render.render_line(by['app-ios'], 36, None, False))       # 普通人不加粗
-        self.assertNotIn(render.FG['lead'], render.render_line(by['app-ios'], 36, None, False))
-        self.assertNotIn(render.FG['console'], render.render_line(by['app'], 36, None, False))
+        self.assertNotIn('\x1b[1m', staff_line)       # 普通人不加粗
+        self.assertNotIn(render.FG['lead'], staff_line)
+        self.assertNotIn(render.FG['console'], lead_line)
+        # 左侧状态图标：leader 用 ▸、员工用 ▹、总裁办和外包用 ●（在忙时仍用 SPIN）
+        self.snap['by_sid'] = {}
+        idle_by = {r['pid']: r for r in self.rows() if r['kind'] == 'person'}
+        self.assertTrue(render.plain(render.render_line(idle_by['app'], 36, None, False)).startswith('   ▸ leader'))
+        self.assertTrue(render.plain(render.render_line(idle_by['app-ios'], 36, None, False)).startswith('   ▹ iOS'))
+        self.assertTrue(render.plain(render.render_line(idle_by['zongkong'], 36, None, False)).startswith(' ● 总裁办公室'))
+        for pid in ('app', 'app-ios', 'zongkong'):
+            for w in (20, 28, 36):
+                self.assertEqual(render.dw(render.plain(render.render_line(idle_by[pid], w, None, False))), w)
 
     def test_busy_dot_spins_and_wait_text(self):
         by = {r['pid']: r for r in self.rows() if r['kind'] == 'person'}

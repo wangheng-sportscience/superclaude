@@ -682,6 +682,7 @@ def deliver_tick(now=None) -> list:
         except roster.LOAD_ERRORS:
             return []
         convs_checked, active_convs = False, None   # 本拍最多查一次 agy 活跃会话
+        zellij_tabs_cache, proc_cache = {}, []
         claude_hot = None
         actions = []
         for p in roster.people(doc):
@@ -715,7 +716,16 @@ def deliver_tick(now=None) -> list:
                 continue
             if cur.get('engine', 'Claude') == 'Agy':
                 st_cur = agyrun.read_state(cur['id'])
-                if agyrun.is_busy(cur['id']) or st_cur.get('paused') or agyrun.quota_hold(st_cur, now, pid=cur['id'], person=cur):
+                if agyrun.is_busy(cur['id']):
+                    if (not st_cur.get('paused')
+                            and not agyrun.quota_hold(st_cur, now, pid=cur['id'], person=cur)
+                            and not (agyrun.is_reconcile_holding(st_cur, now)
+                                     and not any(m.get('kind') == 'handover' for _, m in due))):
+                        if agyrun.try_release_idle_open(cur, st_cur, now=now,
+                                                        tabs_cache=zellij_tabs_cache, proc_cache=proc_cache):
+                            actions.append(('agy-release-open', cur['id']))
+                    continue
+                if st_cur.get('paused') or agyrun.quota_hold(st_cur, now, pid=cur['id'], person=cur):
                     continue
                 if agyrun.is_reconcile_holding(st_cur, now) and not any(m.get('kind') == 'handover' for _, m in due):
                     continue

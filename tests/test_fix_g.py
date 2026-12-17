@@ -446,10 +446,14 @@ class TestFixGUi(Case):
         self.assertGreaterEqual(len(writes), 3)
         self.assertIn(';4H', writes[2])
 
-    def test_g_2_9_handover_progress_bar_min_zero_never_overflows_narrow_pane(self):
-        hp = (2, 3, 'DeepSeek 对账', 252)
+    def test_g_2_9_taskbar_mini_handover_bar_never_overflows_narrow_sidebar(self):
+        from company import agyrun
+        hp = (2, 3, '交接对账', 252)
+        txt = agyrun._fmt_handover_short(hp)
+        self.assertEqual(txt, '▰▰▱ 2/3 4m')
         for cols in (20, 28, 34, 36):
             with self.subTest(cols=cols):
-                first = render.plain(pane._handover_lines(hp, cols)[0])
-                self.assertEqual(first.count('█') + first.count('░'), 0)
-                self.assertLessEqual(2 + render.dw(first), cols, first)
+                row = {'kind': 'person', 'pid': 'app', 'dept': 'App 开发部', 'role': 'leader', 'indent': 2,
+                       'text': 'leader', 'eng': 'Agy', 'cat': 'busy', 'right': txt}
+                rendered = render.plain(render.render_line(row, cols, 'zongkong', False, tick=0))
+                self.assertEqual(render.dw(rendered), cols, rendered)

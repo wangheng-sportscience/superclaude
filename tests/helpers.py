@@ -26,6 +26,7 @@ class Case(unittest.TestCase):
             'COMPANY_GROK': REPO / 'tests' / 'fakes' / 'grok',
             'COMPANY_AGY': self.tmp / 'agy',   # 包装脚本：产品代码清了环境变量，FAKE_DIR 只能写死在这里
             'COMPANY_AGY_SETTINGS': self.tmp / 'agy-settings.json',
+            'COMPANY_AGY_BRAIN': self.tmp / 'agy-brain',
             'COMPANY_AGY_USAGE_REFRESH': '/usr/bin/python3 %s' % (REPO / 'tests' / 'fakes' / 'agy_refresh'),
             'COMPANY_GROK_REFRESH': '/usr/bin/true',   # 不开真的 Grok 界面抄额度
             'COMPANY_DISK_REFRESH': '/usr/bin/true',   # 单测刷新任务栏不起真的后台硬盘测量

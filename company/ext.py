@@ -483,6 +483,55 @@ def tabs():
         raise ExtError('zellij list-tabs 输出看不懂', out) from e
 
 
+def tabs_in_session(session: str) -> Optional[list]:
+    """查询指定 zellij 会话里的标签页 [(名字, 是不是当前页, tab_id)]；失败返回 None。"""
+    if not isinstance(session, str) or not session.strip():
+        return None
+    try:
+        rc, _, stdout = _run(zellij_argv('--session', session, 'action', 'list-tabs', '-s', '-j'), 5)
+    except ExtError:
+        return None
+    if rc != 0:
+        return None
+    try:
+        return [(t['name'], bool(t.get('active') or t.get('is_active')), t['tab_id']) for t in json.loads(stdout)]
+    except (ValueError, TypeError, KeyError):
+        return None
+
+
+def proc_table() -> Optional[list]:
+    """返回当前进程表 [(pid, ppid, command), ...]；查不到返回 None。"""
+    try:
+        rc, _, stdout = _run([os.environ.get('COMPANY_PS') or 'ps', '-axo', 'pid=,ppid=,command='], 3)
+    except ExtError:
+        return None
+    if rc != 0:
+        return None
+    rows = []
+    for line in stdout.splitlines():
+        parts = line.strip().split(None, 2)
+        if len(parts) < 3:
+            continue
+        try:
+            rows.append((int(parts[0]), int(parts[1]), parts[2]))
+        except ValueError:
+            continue
+    return rows
+
+
+def terminate_pid(pid: int) -> bool:
+    """温和向单个进程发 SIGTERM；拒绝 pid<=1 或自身。进程已不存在也算成功。"""
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 1 or pid == os.getpid():
+        return False
+    try:
+        os.kill(pid, signal.SIGTERM)
+        return True
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+
+
 def agy_usage() -> tuple:
     """查一次 agy 套餐额度（JSON），返回 (退出码, stdout)。"""
     from . import agy
@@ -567,7 +616,8 @@ STREAM_EOF_WAIT = 5
 def agy_stream_turn(prompt, cwd, model, timeout, sid=None, on_line=None) -> tuple:
     """跑一轮 agy stream-json，全程非阻塞按换行切并受硬截止时间约束，进程退出先清进程组，返回 (rc, timed_out, stderr_text)。"""
     from . import agy, paths
-    argv = [agy.binary(), '-p', prompt, '--mode', 'auto', '--remote-control', '--output-format', 'stream-json']
+    argv = [agy.binary(), '-p', prompt, '--mode', 'auto', '--dangerously-skip-permissions',
+            '--remote-control', '--output-format', 'stream-json']
     if sid:
         argv += ['--conversation', sid]
     argv += ['--model', model, '--settings', agy.ALLOW_OUTSIDE, '--print-timeout', '%ds' % max(1, int(timeout))]
@@ -693,8 +743,8 @@ def _noop_sigint(signum, frame):
 def agy_interactive(cwd, model, sid) -> int:
     """在当前终端交互打开 agy 会话（给 superclaude agy-open 调用）。"""
     from . import agy
-    argv = [agy.binary(), '--mode', 'auto', '--remote-control', '--conversation', sid,
-            '--model', model, '--settings', agy.ALLOW_OUTSIDE]
+    argv = [agy.binary(), '--mode', 'auto', '--dangerously-skip-permissions', '--remote-control',
+            '--conversation', sid, '--model', model, '--settings', agy.ALLOW_OUTSIDE]
     prev_handler = None
     installed = False
     try:

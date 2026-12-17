@@ -230,6 +230,8 @@ def _handoff(p, snap, me, force: bool = False, from_run_loop: bool = False) -> t
                 agyrun.cleanup_reconcile_temp_files(p['id'])
         except OSError as e:
             mail._append_failed_log('[%s] %s 换班准备交接文件失败：%s\n' % (time.strftime('%m-%d %H:%M:%S'), p['id'], e))
+        if cur_eng == 'Claude' and not snap.get('stale'):
+            agyrun.stop_idle_old_claude_sessions(p, snap.get('by_sid') or {})
         mail.maybe_start()
         if me and sid and me == sid:
             msg += '你这一轮说完就停下，别再派活或改文件。'
@@ -283,6 +285,8 @@ def _handoff(p, snap, me, force: bool = False, from_run_loop: bool = False) -> t
                 agyrun.update_state(p['id'], handoff_after_turn=False)
         except OSError as e:
             mail._append_failed_log('[%s] %s 换班清交接状态失败：%s\n' % (time.strftime('%m-%d %H:%M:%S'), p['id'], e))
+        if not snap.get('stale'):
+            agyrun.stop_idle_old_claude_sessions(p, snap.get('by_sid') or {})
         if cur_eng == 'Agy' and not new_sid:
             return 0, '已切回 Claude 并起新会话（后台编号 %s，模型 %s），暂未查到会话 ID，请总裁办公室核对。' % (job, c_model or '默认')
     except Exception as e:

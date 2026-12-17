@@ -137,13 +137,13 @@ class TestHandoverUX(Case):
         with open(str(lp), 'a') as fh:
             fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
             with mock.patch.object(agyrun.time, 'time', return_value=1540.0):
-                # 正在跑业务信 -> 正常显示「在忙」，不误报成「交接 3/3 · 9m」
+                # 正在跑业务信 -> 正常显示「在忙」，不误报成「▰▰▰ 3/3 9m」
                 self.assertEqual(agyrun.status_of(app, None), ('busy', '在忙'))
-            # 正在跑交接信或交接期补信 -> 正常显示「交接 3/3 · 9m」
+            # 正在跑交接信或交接期补信 -> 正常显示迷你进度条「▰▰▰ 3/3 9m」
             for tk in ('handover', 'denied_followup', 'crash_notice'):
                 agyrun.update_state('app', turn_kind=tk)
                 with mock.patch.object(agyrun.time, 'time', return_value=1540.0):
-                    self.assertEqual(agyrun.status_of(app, None), ('busy', '交接 3/3 · 9m'))
+                    self.assertEqual(agyrun.status_of(app, None), ('busy', '▰▰▰ 3/3 9m'))
 
     def test_open_interactive_watches_handover_without_holding_lock_and_ctrl_c_exits_cleanly(self):
         self._prepare_reconciling(pid='food', hid='hidopen00001')
@@ -191,3 +191,29 @@ class TestHandoverUX(Case):
         joined = '\n'.join(lines)
         self.assertIn('不会打断后台对账', joined)
         self.assertIn('Ctrl+C', joined)
+        self.assertNotIn('交接中 ', joined)
+
+    def test_stop_idle_old_claude_sessions_cleans_ghosts_without_touching_active_or_busy(self):
+        old_idle = '00000000-0000-4000-8000-000000000001'
+        old_busy = '00000000-0000-4000-8000-000000000002'
+        old_attached = '00000000-0000-4000-8000-000000000003'
+        old_working = '00000000-0000-4000-8000-000000000004'
+        cur_sid = '00000000-0000-4000-8000-000000000099'
+        person = {'id': 'app-99', 'name': '样式优化', 'sid': cur_sid,
+                  'old_sids': [old_idle, old_busy, old_attached, old_working, cur_sid]}
+        by_sid = {
+            old_idle: {'alive': True, 'kind': 'background', 'job': 'j_idle', 'busy': False, 'waiting': False, 'state': 'done', 'name': '旧UI'},
+            old_busy: {'alive': True, 'kind': 'background', 'job': 'j_busy', 'busy': True, 'waiting': False, 'state': 'working', 'name': '旧UI2'},
+            old_attached: {'alive': True, 'kind': 'background', 'job': 'j_att', 'busy': False, 'waiting': False, 'state': 'done', 'name': '旧UI3'},
+            old_working: {'alive': True, 'kind': 'background', 'job': 'j_work', 'busy': False, 'waiting': False, 'state': 'working', 'name': '旧UI4'},
+            cur_sid: {'alive': True, 'kind': 'background', 'job': 'j_cur', 'busy': False, 'waiting': False, 'state': 'done', 'name': '现UI'},
+        }
+
+        def fake_attached(job, name, sid):
+            return True if job == 'j_att' else False
+
+        with mock.patch.object(ext, 'attached', side_effect=fake_attached), \
+                mock.patch.object(ext, 'stop') as stop_spy:
+            stopped = agyrun.stop_idle_old_claude_sessions(person, by_sid)
+        self.assertEqual(stopped, ['j_idle'])
+        stop_spy.assert_called_once_with('j_idle')

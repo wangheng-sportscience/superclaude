@@ -15,7 +15,7 @@ FG = {'text': '205;214;244', 'dim': '127;132;156', 'accent': '137;180;250',
       'console': '148;226;213',   # 总裁办公室：青色加粗
       'five_tag': '137;220;235', 'five_ok': '137;220;235', 'five_warn': '116;199;236',   # 5h 冷色轨（冰青 → 宝石蓝）
       'week_tag': '203;166;247', 'week_ok': '203;166;247', 'week_warn': '250;179;135'}  # Week/Month 暖色轨（薰衣草紫 → 暖琥珀）
-RST, BOLD, ITALIC, UNBOLD = '\x1b[0m', '\x1b[1m', '\x1b[3m', '\x1b[22m'
+RST, BOLD, ITALIC, UNBOLD, UNITALIC = '\x1b[0m', '\x1b[1m', '\x1b[3m', '\x1b[22m', '\x1b[23m'
 SEL_BG = '\x1b[48;2;49;50;68m'
 ALERT = '\x1b[48;2;243;139;168m\x1b[38;2;30;30;46m' + BOLD   # 额度用完：红底深字整行
 ENGINE_ICONS = {'Claude': ('✻', '217;119;87'), 'Agy': ('✦', '137;220;235'),
@@ -206,13 +206,16 @@ def render_line(row, width, me, is_cur, tick=0):   # is_cur 已不画箭头，�
         name = clip(clip(base, max(0, eroom - 1)) + '…', eroom)
         icon_part, nw = '', ew + dw(name)
     gap = width - dw(left) - 2 - nw - dw(right) - 1
-    bullet = fg(row['cat']) + (SPIN[tick % len(SPIN)] if row['cat'] == 'busy' else '●') + ' '
-    office = row.get('role') == 'console'
+    role = row.get('role')
+    idle_dot = '▸' if role == 'leader' else '▹' if role == 'staff' else '●'
+    bullet = fg(row['cat']) + (SPIN[tick % len(SPIN)] if row['cat'] == 'busy' else idle_dot) + ' '
+    office = role == 'console'
+    use_italic = role in ('leader', 'staff')
     name_color = ('dim' if ext_eng else 'console' if office else 'dim' if row['cat'] == 'none'
-                  else 'lead' if row.get('role') == 'leader' else 'text')
+                  else 'lead' if role == 'leader' else 'text')
     line = ((SEL_BG if mine else '') + left + bullet + lead_icon
-            + (BOLD if mine or office else '') + fg(name_color)
-            + name + UNBOLD + icon_part + ' ' * gap + fg(row['cat']) + right + ' ' + RST)
+            + (BOLD if mine or office else '') + (ITALIC if use_italic else '') + fg(name_color)
+            + name + (UNITALIC if use_italic else '') + UNBOLD + icon_part + ' ' * gap + fg(row['cat']) + right + ' ' + RST)
     if row.get('role') == 'helper' and row['right'].startswith('帮') and dw(plain(line)) > width:
         return (SEL_BG if mine else '') + fg(row['cat']) + pad(row['right'], width) + RST
     return line

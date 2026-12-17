@@ -115,6 +115,10 @@ def agy_settings_file() -> Path:
     return Path(os.environ.get('COMPANY_AGY_SETTINGS') or Path.home() / '.gemini' / 'antigravity-cli' / 'settings.json')
 
 
+def agy_brain_dir() -> Path:
+    return Path(os.environ.get('COMPANY_AGY_BRAIN') or Path.home() / '.gemini' / 'antigravity-cli' / 'brain')
+
+
 def grok_usage_file() -> Path:
     # Grok 的额度缓存：company/grokusage.py 从 Grok 界面里抄出来写的
     return cache_dir() / 'grok-usage.json'
