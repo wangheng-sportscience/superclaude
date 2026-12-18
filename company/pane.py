@@ -10,7 +10,7 @@ ENGINE_CMD = _EngineCmd({'Grok': ['grok'], 'Agy': []}); _TABLE_ONLY = frozenset(
 _REPORT_STATE_COLORS = {'做完了': 'busy', '等回答': 'wait', '等验收': 'wait', '卡住了': 'hot', None: 'dim'}; _NO_START = frozenset('，。、；：？！）」』》】〉,.;:?!)]}…')
 ASK_MAX, NOBODY, WATCH_EVERY, KILL_AFTER = 6, '现在没有人在等你。', 2, 5; _READ = object(); TTY_RESET = '\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[?25h'
 _EMPTY_SNAP = {'by_sid': {}, 'all': [], 'assists': [], 'helpers': [], 'stale': False}; _rep_lines_cache = {}; _ANSI_TOK = re.compile(r'(\x1b\[[0-9;]*m)')
-_BAD_ESC = re.compile(r'\x1b(?:\[[0-9;?]*[ -/]*[@-ln-zA-Z~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-_])|[\x00-\x1a\x1c-\x1f]')
+_BAD_ESC = re.compile(r'\x1b\[[0-9;?]*[ -/]*[@-ln-zA-Z~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b(?!\[[0-9;]*m)[@-_]|[\x00-\x1a\x1c-\x1f]')
 def _sanitize_cell(s: str) -> str: return _BAD_ESC.sub(' ', str(s or ''))
 def _ansi_clip(s: str, n: int, ellipsis: bool = False) -> tuple:
     s = _sanitize_cell(s)

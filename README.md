@@ -6,7 +6,28 @@
 
 每个项目是一个**部门**，每个部门有一名 **leader** 和若干名后台**员工**，外加按次呼叫的跨模型**外包**（Agy / Grok / DeepSeek）。你只跟总裁办公室和各部门 leader 说话，leader 自己拆活、派员工、收汇报、把需要你拍板的选择题推到手机网页上；谁在跑命令、谁在改代码、谁在交接上下文、谁停下来等你一句话，左边一栏毫秒级透视。
 
-![任务栏和「等你的事」（演示数据）](docs/img/taskbar.png)
+> **视觉推荐**：搭配 **[Ghostty](https://ghostty.org)**（开启 macOS 原生毛玻璃 `macos-glass-clear`）+ **`Maple Mono NF CN`** 字体（支持中文严格 2:1 等宽与手写斜体），可获得下图的最佳原生观感（配置片段见下文[最佳终端拍档](#最佳终端拍档配合-ghostty-达到满血观感)）。
+
+![SuperCompany 双引擎工作台与三卡阶段检视器（Ghostty 实景演示）](docs/img/ghostty-inspector.png)
+
+---
+
+## 真实界面多场景实拍（Ghostty + Maple Mono NF CN）
+
+### 场景一：`d` 键总裁驾驶舱 —— 按部门分类的全局战情卡片墙
+点左上角 `SuperCompany` 像素蟹徽标或按 **`d`** 键，一屏按部门归拢所有 leader 与后台员工的实时微阶段、待拍板事项与最新交账动态；在驾驶舱按 **`⏎ 回车`**（或任意页按 **`z`**）即刻切回总裁办公室对话：
+
+![总裁驾驶舱：按部门分类全局总览](docs/img/ghostty-cockpit.png)
+
+### 场景二：`T` 键双引擎热切三步防漏交接 & `/` 模糊搜索秒跳
+跨引擎接替时，左侧任务栏行内实时嵌入 `▰▱▱ 1/3 → ▰▰▱ 2/3 → ▰▰▰ 3/3` 迷你进度条，右侧清晰展示「读旧账写清单 → Grok 交叉对账 → 补漏就绪」三步防漏轨；按 **`/`** 输入关键词即可毫秒级过滤秒跳任意成员：
+
+![跨引擎三步防漏交接与模糊秒跳](docs/img/ghostty-handover.png)
+
+### 场景三：无回显原地跳秒「实时盯梢」& 28 万 Token 自动压缩护航
+后台会话正在处理信件时按回车观察，自动关闭终端回显并在底部单行原地刷新计时（连敲回车绝不刷屏）；活跃上下文满 `280k` token 后台轮转自动前置执行 `/compact` 检查点瘦身，左下角支持 **`T` 键二次确认一键全员切引擎**：
+
+![原地无回显实时盯梢与双引擎切换确认](docs/img/ghostty-watch.png)
 
 ---
 
@@ -101,6 +122,37 @@
 - `roster.json`：部门、人员、所属引擎与当前会话 ID；
 - `posts/<编号>.md`：岗位职责、现状、下一步、踩过的坑（换班与换引擎的唯一权威交接台账）；
 - `reports/<编号>/<时间>.md`：首行固定四态之一（`做完了` / `等回答` / `等验收` / `卡住了`），任务栏毫秒级增量读取。
+
+---
+
+## 最佳终端拍档：配合 Ghostty 达到满血观感
+
+SuperCompany 大量运用了 **24-bit TrueColor 渐变额度条**、**像素级圆角四边闭合卡片（`╭─╮│╰╯`）**、**Nerd Font 引擎徽标（`✦ ✻ ⬢ ◗`）** 以及 **手写体斜体区分岗位层级（leader / 员工 / 外包）**。强烈推荐搭配 **[Ghostty](https://ghostty.org)**（macOS Metal GPU 加速终端）与 **[Maple Mono NF CN](https://github.com/subframe7536/maple-font)** 字体使用，观感与响应速度最佳：
+
+- **中英严格 2:1 等宽 + 无缝圆角框线**：`Maple Mono NF CN` 原生内置中文、Nerd Font 图标与优雅的手写斜体，四边闭合卡片右边框严丝合缝零错位；
+- **macOS 原生毛玻璃沉浸背景**：Ghostty 的 `macos-glass-clear` 高斯模糊配合 Catppuccin Mocha 柔和配色，长时间盯十几个并发会话也不刺眼；
+- **亚毫秒级 GPU 渲染**：结合 SuperCompany `< 4 ms` 的单帧增量绘制，滚动、秒跳与光标旋转丝滑零撕裂。
+
+参考 `~/.config/ghostty/config` 配置片段：
+
+```ini
+# 字体：推荐 Maple Mono NF CN Light（兼顾中文等宽、Nerd Font 图标与斜体区分度）
+font-family = "Maple Mono NF CN Light"
+font-size = 13
+window-inherit-font-size = false
+
+# macOS 毛玻璃半透明沉浸外观（Ghostty 1.3+）
+background = #0c0c0c
+foreground = #ededed
+background-opacity = 0.75
+background-blur = macos-glass-clear
+macos-non-native-fullscreen = true
+
+# 暖橙粗体高亮与洋红高辨识度光标
+bold-color = #f4a744
+cursor-color = #ff00ff
+cursor-text = #0c0c0c
+```
 
 ---
 

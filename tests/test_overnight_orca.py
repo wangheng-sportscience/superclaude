@@ -565,9 +565,11 @@ class TestOvernightOrca(Case):
         self.assertEqual(tui.on_event(st, ('key', 'home')), [('goto', 'zongkong')])
         self.assertEqual(tui.parse_input(b'z'), [('key', 'home')])
 
-        # 含非 SGR 控制序列（\x1b[2K / \x1b[?25l / 换行）与长折行绝不破坏右边框等宽，亦不丢字
-        dirty_card = pane._card('标题\x1b[2K测试', ['\x1b[2K第一行带非SGR\n第二行\x1b[?25l继续', '普通长文本折行不丢字ABCDEFGHIJKLMNOPQRSTUV1234567890'], 28)
+        # 含非 SGR 控制序列（\x1b[2K / \x1b[?25l / 换行）与长折行绝不破坏右边框等宽，亦不丢字、不吞合法 SGR 颜色码
+        dirty_card = pane._card('标题\x1b[2K测试', ['\x1b[1m\x1b[38;2;166;227;161m彩色保留\x1b[0m \x1b[2K第一行带非SGR\n第二行\x1b[?25l继续', '普通长文本折行不丢字ABCDEFGHIJKLMNOPQRSTUV1234567890'], 28)
+        self.assertTrue(any('\x1b[38;2;166;227;161m' in x for x in dirty_card))
         d_plain = [render.plain(x) for x in dirty_card]
+        self.assertFalse(any('38;2;' in x for x in d_plain))
         self.assertTrue(all(x.endswith(('╮', '│', '╯')) for x in d_plain))
         self.assertEqual(len({render.dw(x) for x in d_plain}), 1)
         joined_d = ''.join(x[1:-1].strip() for x in d_plain[1:-1])
