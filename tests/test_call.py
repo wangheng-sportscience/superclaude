@@ -757,6 +757,46 @@ class TestCall(Case):
         self.assertEqual(code_new, 0)
         self.assertEqual(roster.find(roster.load(), 'App 开发部', '文案')['model'], 'claude-opus-5-5-high')
 
+    def test_call_restored_archived_staff_aligns_across_engines_without_spawning_wrong_engine(self):
+        from company import agyrun, mail
+        # 1. 在 Claude 期归档的员工，切到 Agy 后再按原名 call：必须直接进 Agy 信箱，绝不落回起 Claude 后台会话
+        roster.update(lambda d: roster.archive(d, 'app-3d'))
+        agyrun.update_state('app-3d', paused=True, failures=3, last_state='error', last_error='旧错', handover_stage='wait_turn')
+        roster.update(lambda d: d.update(engine='Agy'))
+        with mock.patch.object(mail, 'maybe_start'):
+            bad_code, bad_msg = call.call('App 开发部/美术', '无效模型测试', model='not-an-agy-model')
+            self.assertNotEqual(bad_code, 0)
+            self.assertIn('不认识的 agy 模型', bad_msg)
+            self.assertIsNone(roster.by_id(roster.load(), 'app-3d'))
+
+            ok_code, ok_msg = call.call('App 开发部/美术', '在 Agy 上复用旧岗名干新活', model='gemini-4-neon-high')
+        self.assertEqual(ok_code, 0, ok_msg)
+        self.assertEqual(self.bg_calls(), [])
+        p_agy = roster.by_id(roster.load(), 'app-3d')
+        self.assertEqual((p_agy['engine'], p_agy.get('model')), ('Agy', 'gemini-4-neon-high'))
+        self.assertEqual(len(mail.pending_mails('app-3d')), 1)
+        st = agyrun.read_state('app-3d')
+        self.assertEqual((st.get('paused'), st.get('failures'), st.get('handover_stage')), (False, 0, ''))
+
+        # 2. 在 Agy 期归档的员工，切回 Claude 后再按原名 call（含带 Claude --model 及启动失败回滚）
+        for f, _ in mail.pending_mails('app-3d'):
+            f.unlink(missing_ok=True)
+        roster.update(lambda d: (roster.archive(d, 'app-3d'), d.update(engine='Claude')))
+        self.fake('bg_out', 'boom')
+        fail_code, _ = call.call('App 开发部/美术', '切回 Claude 启动失败应完整回滚', model='sonnet')
+        self.assertEqual(fail_code, 1)
+        self.assertIsNone(roster.by_id(roster.load(), 'app-3d'))
+        self.assertEqual(roster.load()['archived'][0]['engine'], 'Agy')
+
+        self.unfake('bg_out')
+        before_bg = len(self.bg_calls())
+        self.fake('agents.json', json.dumps([{'sessionId': '99990000-1111-4222-8333-000000000009', 'name': 'App 开发部-美术', 'kind': 'background', 'jobId': 'j99'}]))
+        c_code, c_msg = call.call('App 开发部/美术', '切回 Claude 正常拉起', model='sonnet')
+        self.assertEqual(c_code, 0, c_msg)
+        p_claude = roster.by_id(roster.load(), 'app-3d')
+        self.assertEqual((p_claude['engine'], p_claude['model']), ('Claude', 'sonnet'))
+        self.assertEqual(len(self.bg_calls()), before_bg + 1)
+
     def test_2_3_roster_error_or_deleted_person_after_enqueue_reports_queued(self):
         from company import mail
         # 1. Claude 在线窗口亲手送分支：刚被删人时不抛 AttributeError

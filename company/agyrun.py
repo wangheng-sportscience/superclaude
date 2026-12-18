@@ -1034,7 +1034,7 @@ def open_interactive(pid: str, force: bool = False, wait: bool = False) -> int:
                 return 0
             if convs is None or person['sid'].lower() in convs: return _refuse_open(pid, '这个会话正在别处打开着，先关掉那边再按回车。' if convs is not None else '查不准这个会话是不是在别处开着，先不打开；确定没在别处开着就运行 superclaude agy-open %s --force' % pid)
         st_open = read_state(pid); unsure = bool(st_open.get('paused') and st_open.get('last_error') == SWITCHBACK_UNSURE); note = '切回 Claude 结果不明，先核对花名册，再按 T 或 superclaude 重连 %s。' % pid if unsure else ''
-        if note and not sys.stdout.isatty(): print(note)
+        if note and sys.stdout.isatty(): print(note)
         pane_sess = (os.environ.get('ZELLIJ_SESSION_NAME') or '') if os.environ.get('COMPANY_PANE_PID') == pid else ''
         update_state(pid, holder='open', pid=os.getpid(), started_at=time.time(), open_note=note, turn_kind='', live_phase='', zellij_session=pane_sess, auto_release_pid=0, auto_release_at=0.0, auto_release_reason='')
         inter_rc = None

@@ -1,4 +1,4 @@
-"""leader 叫员工：先判断怎么叫（decide），再执行（call）。外部命令一律经 ext。"""; import errno, fcntl, hashlib, re, time; from contextlib import contextmanager; from . import agy, card, ext, moved, paths, posts, roster, status
+"""leader 叫员工：先判断怎么叫（decide），再执行（call）。外部命令一律经 ext。"""; import copy, errno, fcntl, hashlib, re, time; from contextlib import contextmanager; from . import agy, card, ext, moved, paths, posts, roster, status
 WAKE_LIMIT, RETRY_GAP, LOOKUP_DEADLINE = 150000, 1.5, 20; RULES = '——公司的规矩——'; ROSTER_CHANGED, SESSION_FAILED = '花名册已经改了', '会话出错了'
 NOT_BACKGROUND, NO_JOB_ID = '在跑的不是后台会话（窗口开着送不进）', '会话没有后台编号'; GIVE_UP_SKIPS = (ROSTER_CHANGED, SESSION_FAILED, NO_JOB_ID)
 class _CallError(Exception): pass
@@ -201,15 +201,19 @@ def _call(spec, task, model=None, wake=False, target=None) -> tuple:
     if just_aligned and p_ex and (how in ('new', 'fresh') or (how == 'error' and not p_ex.get('sid'))): how, p = 'online', p_ex
     if how == 'error': return 1, plan['msg']
     if how == 'refuse': return 4, ('没有派。「%s」原来的会话带着 %s的历史，叫醒它第一轮很贵；它还没有写好的岗位文件，新会话接不了手。\n' '两个办法：加 --wake 叫醒它（贵这一次，让它顺手把岗位文件写好）；或者换个名字叫一个新人，在任务里写清要读哪些文件。' % (roster.title(p), wan(plan['ctx'])))
-    added = not p; arch_back = next((x for x in doc.get('archived', []) if x.get('dept', '') == plan['dept'] and x.get('name') == plan['name']), None) if added else None; restored = arch_back is not None
-    if arch_back and arch_back.get('engine') == 'Agy' and model: return 1, '已在 agy 的人不能临时换模型，请在 agy 界面 /model 换'
-    if added and not restored and model and roster.target_engine(doc, {'role': 'staff', 'dept': plan['dept']}) == 'Agy' and not agy.is_agy_model(model): return 1, '不认识的 agy 模型：%s（已在 agy 的人请在 agy 界面 /model 换）' % model
+    added = not p; arch_back = copy.deepcopy(next((x for x in doc.get('archived', []) if x.get('dept', '') == plan['dept'] and x.get('name') == plan['name']), None)) if added else None; restored = arch_back is not None
+    want_add = roster.target_engine(doc, arch_back or {'role': 'staff', 'dept': plan['dept']}) if added else ''
+    if arch_back and arch_back.get('engine') == 'Agy' and want_add == 'Agy' and model: return 1, '已在 agy 的人不能临时换模型，请在 agy 界面 /model 换'
+    if added and want_add == 'Agy' and model and not agy.is_agy_model(model): return 1, '不认识的 agy 模型：%s（已在 agy 的人请在 agy 界面 /model 换）' % model
     if added:
         try: p = roster.find(roster.update(lambda d: roster.add_staff(d, plan['dept'], plan['name'])), plan['dept'], plan['name'])
         except (roster.RosterError, OSError) as e: return 1, str(e)
     title = roster.title(p); cs = caller and snap['by_sid'].get(caller.get('sid')); caller_back = caller and ((cs or {}).get('name') or caller.get('session'))
     post_existed = paths.post_file(p['id']).exists(); post, report = posts.ensure_post(p), posts.new_report_path(p['id']); text = brief(task, p, caller, report, post)
-    if p.get('engine') == 'Agy': return _enqueue_agy_call(p, caller, text, report, '已新建 agy 岗位「%s」并投进信箱。' % title, model=model)
+    def _scrub_restored():
+        if restored and (p.get('engine') == 'Agy' or (paths.agy_state_dir(p['id']) / 'state.json').exists()):
+            from . import agyrun; paths.silent(lambda: agyrun.update_state(p['id'], align_skip='', failures=0, paused=False, pause_alerted=False, last_state='ok', last_error='', handover_stage='', handover_id='', handover_at=0.0, reconcile_started_at=0.0, handoff_after_turn=False, last_turn_at=0.0, last_turn_sid='', live_phase=''))
+    if p.get('engine') == 'Agy': _scrub_restored(); return _enqueue_agy_call(p, caller, text, report, ('已恢复归档岗位「%s」到 agy 并投进信箱。' if restored else '已新建 agy 岗位「%s」并投进信箱。') % title, model=model)
     if how == 'online':
         if just_aligned or roster.caller_is_agy() or (caller and caller.get('engine') == 'Agy'):
             sess = p.get('session'); head = ('「%s」%s已投进信箱，等刚起的后台会话交接完再送。' % (title, ('（%s）' % sess) if sess else '') if just_aligned else '「%s」的窗口正开着，已代 agy 会话投进对方信箱等待送达。' % title)
@@ -223,12 +227,12 @@ def _call(spec, task, model=None, wake=False, target=None) -> tuple:
     except ext.ExtError as e:
         msg = '没能在后台叫起「%s」：\n%s' % (title, e)
         if added:
-            try: roster.update((lambda d: roster.archive(d, p['id'])) if restored else (lambda d: d.update(people=[x for x in d['people'] if x['id'] != p['id']])))
+            try: roster.update((lambda d: (d.update(people=[x for x in d['people'] if x['id'] != p['id']]), d.setdefault('archived', []).append(arch_back))) if restored else (lambda d: d.update(people=[x for x in d['people'] if x['id'] != p['id']])))
             except (roster.RosterError, OSError): msg += '\n另外，花名册里刚加的「%s」没能删掉，请手动删。' % title
             if not post_existed: post.unlink(missing_ok=True)
             paths.silent(lambda: report.parent.rmdir())
         return 1, msg
-    sent = time.time()
+    _scrub_restored(); sent = time.time()
     if how == 'wake': n = wan(plan['ctx']); msg = ('注意：这次比较贵，它带着 %s的历史。\n' % n if plan['ctx'] > WAKE_LIMIT else '') + ( '已把「%s」原来的会话在后台叫起来接着干（后台编号 %s）。它带着 %s的历史。\n汇报写在 %s 。' % (title, job, n, report)); session = None
     elif how == 'copy': msg = '注意：没有接着「%s」原来的会话，claude 另起了一份新会话在干这件事（后台编号 %s）。别再叫一次。\n汇报写在 %s 。' % (title, job, report)
     elif how == 'new':

@@ -262,3 +262,21 @@ class TestArchive(Case):
         got = {}
         roster.update(lambda d: got.update(p=roster.add_staff(d, 'App 开发部', '别人')))
         self.assertNotEqual(got['p']['id'], p['id'])
+
+    def test_add_staff_restores_archived_aligning_to_current_target_engine(self):
+        p = self.hire()
+        roster.update(lambda d: roster.archive(d, p['id']))
+        # 1. 归档时是 Claude，恢复时目标引擎已切到 Agy：自动对齐到 Agy 并保存旧 Claude 模型配置
+        got1 = {}
+        roster.update(lambda d: (d.update(engine='Agy'), got1.update(p=roster.add_staff(d, 'App 开发部', '文案'))))
+        self.assertEqual(got1['p']['engine'], 'Agy')
+        self.assertNotIn('model', got1['p'])
+        self.assertNotIn('effort', got1['p'])
+        self.assertEqual(got1['p'].get('claude_model'), 'sonnet')
+        # 2. 再次归档后切回 Claude 恢复：自动还原回 Claude 与其模型配置
+        roster.update(lambda d: roster.archive(d, p['id']))
+        got2 = {}
+        roster.update(lambda d: (d.update(engine='Claude'), got2.update(p=roster.add_staff(d, 'App 开发部', '文案'))))
+        self.assertEqual(got2['p']['engine'], 'Claude')
+        self.assertEqual(got2['p'].get('model'), 'sonnet')
+        self.assertNotIn('claude_model', got2['p'])

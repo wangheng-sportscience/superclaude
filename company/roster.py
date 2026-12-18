@@ -164,7 +164,15 @@ def add_staff(doc, dept, name) -> dict:
     leader = next((p for p in doc['people'] if p.get('dept') == dept and p['role'] == 'leader'), None)
     if not leader: raise RosterError('花名册：%s 没有 leader，没法编号' % dept)
     back = next((a for a in doc.get('archived', []) if a.get('dept', '') == dept and a.get('name') == name), None)
-    if back: doc['archived'].remove(back); back.pop('archived_at', None); doc['people'].append(back); return back
+    if back:
+        doc['archived'].remove(back); back.pop('archived_at', None); back.pop('sid', None); back.pop('session', None); want = target_engine(doc, back)
+        if back.get('engine', 'Claude') != want:
+            from . import agy, handoff
+            if want == 'Agy':
+                handoff.save_claude_config(back); back['engine'] = 'Agy'
+                if not agy.is_agy_model(back.get('model')): back.pop('model', None)
+            else: handoff.apply_restored_claude_config(back, *handoff.restored_claude_config(back, doc))
+        doc['people'].append(back); return back
     used = {p['id'] for p in doc['people']} | {a['id'] for a in doc.get('archived', [])}; n = next(i for i in itertools.count(2) if ('%s-%d' % (leader['id'], i)) not in used
              and not paths.post_file('%s-%d' % (leader['id'], i)).exists() and not paths.reports_dir('%s-%d' % (leader['id'], i)).exists())
     eng = target_engine(doc, {'role': 'staff', 'dept': dept}); p = {'id': '%s-%d' % (leader['id'], n), 'dept': dept, 'name': name, 'role': 'staff', 'engine': eng}
