@@ -82,17 +82,17 @@ class TestTui(Case):
         (d / '20261126-202500.md').write_text('等回答\n要你定一件事。\n', encoding='utf-8')
         tui.refresh(self.st)
         self.assertEqual(self.st.rows[1]['right'], '等你回话 1')
-        self.assertEqual(tui.on_event(self.st, ('click', 30, 1)), [('focus',)])              # 顶上留白的空行
-        self.assertEqual(tui.on_event(self.st, ('click', 30, 2)), [('goto', '_outside')])   # 点右上角的「等你回话 N」：去看等你的事
+        self.assertEqual(tui.on_event(self.st, ('click', 30, 1)), [])                        # 顶上留白的空行：保留左栏焦点
+        self.assertEqual(tui.on_event(self.st, ('click', 30, 2)), [('goto', '_outside')])   # 点顶栏 Logo / 等你回话：直达驾驶舱
 
     def test_click_person_goes_there(self):
         self.assertEqual(tui.on_event(self.st, ('click', 5, self.row_y('iOS'))), [('goto', 'app-ios')])
-        # M8：点到部门行、空行、表头、屏幕下面没内容的地方，不换页，但焦点还给右边的对话位
-        self.assertEqual(tui.on_event(self.st, ('click', 5, self.row_y('App 开发部'))), [('focus',)])
-        self.assertEqual(tui.on_event(self.st, ('click', 5, self.row_y('App 开发部') - 1)), [('focus',)])   # 空行
-        self.assertEqual(tui.on_event(self.st, ('click', 5, 1)), [('focus',)])                           # 顶部空行
-        self.assertEqual(tui.on_event(self.st, ('click', 5, 2)), [('focus',)])                           # 表头
-        self.assertEqual(tui.on_event(self.st, ('click', 5, 999)), [('focus',)])
+        # 点到部门行、空行、额度区：焦点留在左任务栏，方便紧接着按 D / T / /；点顶栏 Logo 直达驾驶舱
+        self.assertEqual(tui.on_event(self.st, ('click', 5, self.row_y('App 开发部'))), [])
+        self.assertEqual(tui.on_event(self.st, ('click', 5, self.row_y('App 开发部') - 1)), [])   # 空行
+        self.assertEqual(tui.on_event(self.st, ('click', 5, 1)), [])                              # 顶部空行
+        self.assertEqual(tui.on_event(self.st, ('click', 5, 2)), [('goto', '_outside')])          # 顶栏 Logo
+        self.assertEqual(tui.on_event(self.st, ('click', 5, 35)), [])                             # 底部额度区（非末行切换条）
         self.assertEqual(tui.on_event(self.st, ('click', 5, self.row_y('总裁办公室'))), [('goto', 'zongkong')])
 
     def test_keys_skip_unclickable_rows(self):
@@ -191,7 +191,7 @@ class TestTui(Case):
 
     def test_click_more_row_only_scrolls(self):
         self.st.size = (36, 12)                     # 可见 9 行（12 行高，底部 3 行），最后一行是「▼ 下面还有 N 行」
-        self.assertEqual(tui.on_event(self.st, ('click', 5, 9)), [('focus',)])
+        self.assertEqual(tui.on_event(self.st, ('click', 5, 9)), [])
         self.assertGreater(self.st.top, 0)
 
     def test_scroll_to_me_in_a_short_window(self):
@@ -347,8 +347,8 @@ class TestTui(Case):
                         break
                 else:
                     self.fail('窗口里没有人')
-                # 底部额度区的点击不换页
-                self.assertEqual(tui.on_event(st, ('click', 5, h)), [('focus',)])
+                # 底部额度区的点击不换页、焦点留在左栏（末行 h>=24 时触发 T 确认）
+                self.assertEqual(tui.on_event(st, ('click', 5, h - 1)), [])
 
     def test_b12_b13_run_handles_read_oserror_and_restores_tty_when_write_or_flush_fails(self):
         import signal

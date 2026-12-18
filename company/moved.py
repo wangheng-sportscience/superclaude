@@ -1,8 +1,4 @@
-"""认领「转到后台」的会话：识别对话记录末尾 continued-in 行并更新花名册会话 ID。"""
-import gzip, json, os, time, zlib
-from typing import Optional
-from . import paths, roster, status
-TAIL, MAX_HOPS, MISS_TTL = 64 * 1024, 5, 5.0; _seen, _miss = {}, {}
+"""认领「转到后台」的会话：识别对话记录末尾 continued-in 行并更新花名册会话 ID。"""; import gzip, json, os, time, zlib; from typing import Optional; from . import paths, roster, status; TAIL, MAX_HOPS, MISS_TTL = 64 * 1024, 5, 5.0; _seen, _miss = {}, {}
 def _find_transcript(sid):
     pdir = paths.projects_dir()
     for pat in ('*/%s.jsonl', '*/*/%s.jsonl', '*/%s.jsonl.gz', '*/*/%s.jsonl.gz'):

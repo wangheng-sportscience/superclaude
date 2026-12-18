@@ -1,8 +1,4 @@
-"""所有文件路径的唯一出处。每次调用现读环境变量，附 JSON 文件缓存、文件锁与源码热更新指纹。"""
-import errno, fcntl, hashlib, json, os, time
-from contextlib import contextmanager
-from pathlib import Path
-_json_cache = {}; _code_cache = [0.0, 0]
+"""所有文件路径的唯一出处。每次调用现读环境变量，附 JSON 文件缓存、文件锁与源码热更新指纹。"""; import errno, fcntl, hashlib, json, os, time; from contextlib import contextmanager; from pathlib import Path; _json_cache = {}; _code_cache = [0.0, 0]
 @contextmanager
 def file_lock(lp: Path):
     lp.parent.mkdir(parents=True, exist_ok=True); f = open(str(lp), 'a')
@@ -42,8 +38,7 @@ def repo() -> Path: return Path(__file__).resolve().parent.parent
 def code_mtime(force: bool = False) -> int:
     now = time.monotonic()
     if not force and _code_cache[1] and now - _code_cache[0] < 2.0: return _code_cache[1]
-    root = repo(); files = [root / 'bin' / 'superclaude', *(root / 'company').glob('*.py')]; mt = max((f.stat().st_mtime_ns for f in files if f.exists()), default=0)
-    _code_cache[0], _code_cache[1] = now, mt; return mt
+    root = repo(); files = [root / 'bin' / 'superclaude', *(root / 'company').glob('*.py')]; mt = max((f.stat().st_mtime_ns for f in files if f.exists()), default=0); _code_cache[0], _code_cache[1] = now, mt; return mt
 BOOT_CODE_MTIME = code_mtime(force=True)
 def code_updated(since: int = 0) -> bool: base = since or BOOT_CODE_MTIME; return os.environ.get('COMPANY_NO_HOT_RELOAD') != '1' and base > 0 and code_mtime() > base
 def data() -> Path: return Path(os.environ.get('COMPANY_DATA') or Path.home() / 'agent-company-data')

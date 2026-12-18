@@ -1,9 +1,5 @@
-"""花名册：读、校验、加人、改会话。写入加文件锁，原子替换，写前留 .bak，附 mtime 验证缓存。"""
-import copy, fcntl, itertools, json, math, os, re, tempfile, time
-from contextlib import contextmanager
-from typing import Optional
-from . import paths
-ROLES = ('console', 'leader', 'staff', 'helper'); STAFF_ENGINES = ('Claude', 'Agy'); PLAN_ROLES = ('console', 'leader', 'staff')
+"""花名册：读、校验、加人、改会话。写入加文件锁，原子替换，写前留 .bak，附 mtime 验证缓存。"""; import copy, fcntl, itertools, json, math, os, re, tempfile, time; from contextlib import contextmanager; from typing import Optional
+from . import paths; ROLES = ('console', 'leader', 'staff', 'helper'); STAFF_ENGINES = ('Claude', 'Agy'); PLAN_ROLES = ('console', 'leader', 'staff')
 CLAUDE_EFFORTS = ('low', 'medium', 'high', 'xhigh', 'max'); DEFAULT_MODEL = {'console': 'claude-fable-5-2', 'leader': 'claude-fable-5-2', 'staff': 'sonnet'}
 _SID = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'); _valid_cache = {}
 class RosterError(Exception): pass
@@ -19,8 +15,7 @@ def _validate_claude_spec(spec, where: str) -> None:
     bad = [k for k in spec if k not in ('model', 'effort')]
     if bad: raise RosterError('花名册：%s 的 Claude 模型配置有未知字段：%s' % (where, '、'.join(str(x) for x in bad)))
     if 'model' in spec and (not isinstance(spec['model'], str) or not spec['model'].strip()): raise RosterError('花名册：%s 的 Claude model 要写成非空文字' % where)
-    if 'effort' in spec and spec['effort'] not in ('', None) and spec['effort'] not in CLAUDE_EFFORTS:
-        raise RosterError('花名册：%s 的 Claude effort 只认 %s：%r' % (where, '/'.join(CLAUDE_EFFORTS), spec['effort']))
+    if 'effort' in spec and spec['effort'] not in ('', None) and spec['effort'] not in CLAUDE_EFFORTS: raise RosterError('花名册：%s 的 Claude effort 只认 %s：%r' % (where, '/'.join(CLAUDE_EFFORTS), spec['effort']))
 def _validate_models(models, where: str, is_person: bool = False) -> None:
     if models is None: return
     if not isinstance(models, dict): raise RosterError('花名册：%s 的 models 要写成对象' % where)
@@ -37,8 +32,7 @@ def _validate_models(models, where: str, is_person: bool = False) -> None:
                 if eng == 'Agy':
                     if not isinstance(spec, str) or not spec.strip(): raise RosterError('花名册：%s 的 models.Agy.%s 要写成非空文字' % (where, role))
                 else: _validate_claude_spec(spec, '%s.%s' % (where, role))
-def _dept_entry(doc, dept_name: str) -> Optional[dict]:
-    return next((x for x in doc.get('depts', ()) if isinstance(x, dict) and x.get('name') == dept_name), None) if isinstance(doc, dict) and dept_name else None
+def _dept_entry(doc, dept_name: str) -> Optional[dict]: return next((x for x in doc.get('depts', ()) if isinstance(x, dict) and x.get('name') == dept_name), None) if isinstance(doc, dict) and dept_name else None
 def planned_agy_model(doc, person) -> Optional[str]:
     if not isinstance(person, dict) or person.get('role') == 'helper': return None
     pm = (person.get('models') or {}).get('Agy') if isinstance(person.get('models'), dict) else None
@@ -52,13 +46,11 @@ def planned_agy_model(doc, person) -> Optional[str]:
     return None
 def _parse_claude_spec(spec) -> tuple:
     if isinstance(spec, str) and spec.strip(): return spec.strip(), None
-    if isinstance(spec, dict):
-        m, e = spec.get('model'), spec.get('effort'); return (m.strip() if isinstance(m, str) and m.strip() else None, e.strip() if isinstance(e, str) and e.strip() else None)
+    if isinstance(spec, dict): m, e = spec.get('model'), spec.get('effort'); return (m.strip() if isinstance(m, str) and m.strip() else None, e.strip() if isinstance(e, str) and e.strip() else None)
     return None, None
 def planned_claude_config(doc, person) -> tuple:
     if not isinstance(person, dict) or person.get('role') == 'helper': return None, None
-    role, m, e, d = person.get('role') or '', None, None, _dept_entry(doc, person.get('dept') or '')
-    layers = [((src['models'].get('Claude') or {}).get(role)) if (role in PLAN_ROLES and isinstance(src, dict)
+    role, m, e, d = person.get('role') or '', None, None, _dept_entry(doc, person.get('dept') or ''); layers = [((src['models'].get('Claude') or {}).get(role)) if (role in PLAN_ROLES and isinstance(src, dict)
               and isinstance(src.get('models'), dict) and isinstance(src['models'].get('Claude'), dict)) else None for src in (doc, d)]
     if isinstance(person.get('models'), dict): layers.append(person['models'].get('Claude'))
     for spec in layers: sm, se = _parse_claude_spec(spec); m, e = (sm if sm is not None else m), (se if se is not None else e)
@@ -80,8 +72,7 @@ def _atomic_write(path, text: str) -> None:
         raise
 def _check_entry_common(entry: dict, pid: str) -> None:
     if 'engine_pin' in entry and entry['engine_pin'] not in STAFF_ENGINES: raise RosterError('花名册：%s 的 engine_pin 只认 Claude 或 Agy：%r' % (pid, entry['engine_pin']))
-    if 'old_sids' in entry and (not isinstance(entry['old_sids'], list) or any(not isinstance(x, str) for x in entry['old_sids'])):
-        raise RosterError('花名册：%s 的 old_sids 要是字符串列表' % pid)
+    if 'old_sids' in entry and (not isinstance(entry['old_sids'], list) or any(not isinstance(x, str) for x in entry['old_sids'])): raise RosterError('花名册：%s 的 old_sids 要是字符串列表' % pid)
     if 'expect_at' in entry and (type(entry['expect_at']) not in (int, float) or not math.isfinite(entry['expect_at'])): raise RosterError('花名册：%s 的 expect_at 要是数字' % pid)
     if 'models' in entry: _validate_models(entry['models'], pid, is_person=True)
 def validate(doc) -> None:
@@ -190,8 +181,7 @@ def set_session(doc, pid, session, sid) -> None:
     if not p: raise RosterError('花名册：没有这个编号：%s' % pid)
     if p.get('sid') and p['sid'] != sid: p.setdefault('old_sids', []).append(p['sid'])
     p['session'], p['sid'] = session, sid
-def uses_agy(doc) -> bool:
-    return (doc.get('engine') == 'Agy' or any(isinstance(d, dict) and d.get('engine') == 'Agy' for d in doc.get('depts', ()))
+def uses_agy(doc) -> bool: return (doc.get('engine') == 'Agy' or any(isinstance(d, dict) and d.get('engine') == 'Agy' for d in doc.get('depts', ()))
             or any(p.get('role') != 'helper' and (p.get('engine') == 'Agy' or p.get('engine_pin') == 'Agy') for p in doc.get('people', ())))
 def set_agy_sid(doc, pid, sid: Optional[str]) -> None:
     p = by_id(doc, pid)

@@ -1,29 +1,22 @@
-"""换班：一个人背后的会话换成新开的。新会话先读岗位文件接手，旧会话留着、下岗。外部命令一律经 ext。"""
-import re, time
-from typing import Optional
-from . import call, card, ext, moved, paths, posts, roster, status
+"""换班：一个人背后的会话换成新开的。新会话先读岗位文件接手，旧会话留着、下岗。外部命令一律经 ext。"""; import re, time; from typing import Optional; from . import call, card, ext, moved, paths, posts, roster, status
 POST_FRESH, QUIET_OK = 7200, 1800; BRIEF = ( '这是一次换班：你接替会话「{old}」做「{title}」。旧会话还留着，但已经不在岗位上。\n' '1. 先读岗位文件 {post}，再读 {reports} 下最近三份汇报。{leader_extra}别的文件用到再读，不要一开始就通读。\n'
     '2. 把「我理解的现状和下一步」写进 {report}：第一行只写「等验收」，下面分「现状」「下一步」「我拿不准的」三段，每段几行。' '上一份汇报的「## 要老板定」小节里还有没定的事时，把那几行原样抄到这份的末尾，小节名照旧（「等你的事」清单只看最新一份汇报）。\n'
     '3. 写完接着做岗位文件「下一步」里不用等老板点头的第一件，照常汇报。要他点头的事照旧等他。\n' '岗位文件里缺东西、又非问不可时，可以用跨会话消息问旧会话「{old}」；它的历史很长，问一次很贵，能不问就不问。')
-LEADER_EXTRA = ('你是 leader：再看花名册 {roster} 里本部门员工的 expect_report（派出去还没交的活），和岗位文件里写的待拍板页上还没回的事；' '验收完、没有下一件的员工用 `superclaude archive <编号>` 收工。')
-_POST_HINT = '先把岗位文件更新到最新（现状、下一步、踩过的坑），再换班。'
+LEADER_EXTRA = ('你是 leader：再看花名册 {roster} 里本部门员工的 expect_report（派出去还没交的活），和岗位文件里写的待拍板页上还没回的事；' '验收完、没有下一件的员工用 `superclaude archive <编号>` 收工。'); _POST_HINT = '先把岗位文件更新到最新（现状、下一步、踩过的坑），再换班。'
 def _resolve(spec, doc, caller, verb='换'):
     spec = (spec or '').strip()
     if not spec:
         if not caller: return None, '认不出你是谁（花名册里没有这个会话）。请写明%s谁：部门/名字，或者编号。' % verb
         p = caller
     else:
-        parts = re.split('[/／]', spec, 1); dept, name = (parts[0].strip(), parts[1].strip()) if len(parts) == 2 else ((caller or {}).get('dept', ''), spec)
-        p = roster.find(doc, dept, name) or roster.by_id(doc, spec)
+        parts = re.split('[/／]', spec, 1); dept, name = (parts[0].strip(), parts[1].strip()) if len(parts) == 2 else ((caller or {}).get('dept', ''), spec); p = roster.find(doc, dept, name) or roster.by_id(doc, spec)
         if not p: return None, '花名册里没有「%s」。请写成 部门/名字，或者写编号。' % spec
     return (None, '「%s」是外包 Agent，没有会话可%s。' % (roster.title(p), verb)) if p['role'] == 'helper' else (p, '')
 def _fresh(): snap = status.snapshot(max_age=0); moved.adopt(roster.load(), snap); return roster.load(), snap
 def restored_claude_config(p: dict, doc: Optional[dict] = None) -> tuple:
-    from . import agy
-    plan_m, plan_e = roster.planned_claude_config(doc, p)
+    from . import agy; plan_m, plan_e = roster.planned_claude_config(doc, p)
     if p.get('engine', 'Claude') == 'Claude' and 'claude_model' not in p:
-        m = None if (p.get('model') and agy.is_agy_model(p.get('model'))) else p.get('model')
-        return (m or plan_m or roster.DEFAULT_MODEL.get(p.get('role'), 'sonnet')), (p.get('effort') or plan_e)
+        m = None if (p.get('model') and agy.is_agy_model(p.get('model'))) else p.get('model'); return (m or plan_m or roster.DEFAULT_MODEL.get(p.get('role'), 'sonnet')), (p.get('effort') or plan_e)
     cm = plan_m or p.get('claude_model')
     if not cm or agy.is_agy_model(cm): cm = roster.DEFAULT_MODEL.get(p.get('role'), 'sonnet')
     ce = plan_e if plan_e is not None else ((p.get('claude_effort') or None) if 'claude_effort' in p else ('high' if p.get('role') == 'staff' else None)); return cm, ce
@@ -45,8 +38,7 @@ def _with_person_lock(spec, verb, fn):
         try: doc, snap = _fresh(); return fn(roster.by_id(doc, p['id']), snap, me)
         finally: lock.close()
     except (call._CallError,) + roster.LOAD_ERRORS as e: return 1, str(e)
-def run(spec: Optional[str], force: bool = False, from_run_loop: bool = False) -> tuple:
-    return _with_person_lock(spec, '换', lambda p, snap, me: _handoff(p, snap, me, force=force, from_run_loop=from_run_loop))
+def run(spec: Optional[str], force: bool = False, from_run_loop: bool = False) -> tuple: return _with_person_lock(spec, '换', lambda p, snap, me: _handoff(p, snap, me, force=force, from_run_loop=from_run_loop))
 def _handoff(p, snap, me, force: bool = False, from_run_loop: bool = False) -> tuple:
     if not p: return 1, '这个人已经不在花名册上了。'
     title, sid, cur_eng = roster.title(p), p.get('sid'), p.get('engine', 'Claude'); doc_now = roster.load(); want_eng = roster.target_engine(doc_now, p)
@@ -67,8 +59,7 @@ def _handoff(p, snap, me, force: bool = False, from_run_loop: bool = False) -> t
         try: mtime = post.stat().st_mtime; miss = posts.missing_sections(post.read_text(encoding='utf-8'))
         except (OSError, ValueError): return 1, '没有换班：岗位文件 %s 不在或读不了。%s' % (post, _POST_HINT)
         if miss: return 1, '没有换班：岗位文件 %s 缺这几栏：%s。%s' % (post, '、'.join(miss), _POST_HINT)
-        if cur_eng == 'Claude' and min(now, status.last_active(sid) or now) - mtime > POST_FRESH:
-            return 1, '没有换班：岗位文件 %s 已经 %d 分钟没改过了。%s' % (post, (now - mtime) // 60, _POST_HINT)
+        if cur_eng == 'Claude' and min(now, status.last_active(sid) or now) - mtime > POST_FRESH: return 1, '没有换班：岗位文件 %s 已经 %d 分钟没改过了。%s' % (post, (now - mtime) // 60, _POST_HINT)
     s = (snap['by_sid'].get(sid) or {}) if sid else {}; quiet = s.get('nostatus') and sid and now - (status.last_active(sid) or now) > QUIET_OK
     if cur_eng == 'Claude' and s.get('busy') and not quiet and me != sid: return 1, '「%s」没有换：它在忙，等它空闲再换。' % title
     if want_eng == 'Agy':
@@ -82,12 +73,9 @@ def _handoff(p, snap, me, force: bool = False, from_run_loop: bool = False) -> t
             except ext.ExtError as e: return 1, '「%s」没有换：旧后台会话停不掉：%s' % (title, e)
         tail_file = agyrun.write_prev_tail(p['id'], sid, old_engine=cur_eng); full_file = agyrun.write_prev_full(p['id'], sid) if cur_eng == 'Claude' else None
         sent, has_full = time.time(), (cur_eng == 'Claude' and full_file is not None); hid = agyrun.new_handover_id() if has_full else ''
-        report = posts.new_report_path(p['id']); pinned_model = p.get('model') if agy.is_agy_model(p.get('model')) else None
-        use_model = agy.resolve_model(pinned_model, roster.planned_agy_model(doc_now, p))
-        extra = LEADER_EXTRA.format(roster=paths.roster_file()) if p['role'] == 'leader' else ''
-        notes = [x for x in (('上一任最近对话摘录 %s' % tail_file) if tail_file else '', ('整段旧对话全文 %s' % full_file) if full_file else '') if x]
-        tail_note = ('同时读' + '、'.join(notes) + '。') if notes else ''
-        text = ('这是一次 agy 换班：你接替「%s」做「%s」。\n1. 先读岗位文件 %s，再读 %s 下最近三份汇报。%s%s\n' '2. 把「我理解的现状和下一步」写进 %s（首行写「等验收」），接着做下一步第一件事。'
+        report = posts.new_report_path(p['id']); pinned_model = p.get('model') if agy.is_agy_model(p.get('model')) else None; use_model = agy.resolve_model(pinned_model, roster.planned_agy_model(doc_now, p))
+        extra = LEADER_EXTRA.format(roster=paths.roster_file()) if p['role'] == 'leader' else ''; notes = [x for x in (('上一任最近对话摘录 %s' % tail_file) if tail_file else '', ('整段旧对话全文 %s' % full_file) if full_file else '') if x]
+        tail_note = ('同时读' + '、'.join(notes) + '。') if notes else ''; text = ('这是一次 agy 换班：你接替「%s」做「%s」。\n1. 先读岗位文件 %s，再读 %s 下最近三份汇报。%s%s\n' '2. 把「我理解的现状和下一步」写进 %s（首行写「等验收」），接着做下一步第一件事。'
                 % (sid[:8] if sid else title, title, post, paths.reports_dir(p['id']), tail_note, extra, report))
         if has_full: text += '\n3. ' + agyrun.handover_rules_text(p, full_file, agyrun.checklist_file(p['id']))
         h_mail = mail.enqueue(p['id'], text, sender='系统换班', kind='handover', now=sent, prepend=True)
@@ -101,21 +89,16 @@ def _handoff(p, snap, me, force: bool = False, from_run_loop: bool = False) -> t
         try: mail.purge_residual(p['id'], keep=h_mail)
         except OSError as e: mail._append_failed_log('[%s] %s 换班清残信失败：%s\n' % (time.strftime('%m-%d %H:%M:%S'), p['id'], e))
         msg = '已换班：「%s」已在 agy 上开新会话接手（模型 %s），交接信已投进信箱，汇报将写进 %s。' % (title, use_model, report)
-        try:
-            agyrun.update_state(p['id'], align_skip='', failures=0, paused=False, pause_alerted=False, last_state='ok', last_error='',
-                                handover_stage='wait_turn' if has_full else '', handover_id=hid, handover_at=sent if has_full else 0.0, reconcile_started_at=0.0,
-                                handoff_after_turn=False, last_turn_at=0.0, last_turn_sid='')
+        try: agyrun.update_state(p['id'], align_skip='', failures=0, paused=False, pause_alerted=False, last_state='ok', last_error='',
+                                handover_stage='wait_turn' if has_full else '', handover_id=hid, handover_at=sent if has_full else 0.0, reconcile_started_at=0.0, handoff_after_turn=False, last_turn_at=0.0, last_turn_sid='')
         except OSError as e: msg += 'agy 状态没写进（%s），任务栏可能还挂着旧的暂停。' % e
         try: (agyrun.prepare_handover_files if cur_eng == 'Claude' else agyrun.cleanup_reconcile_temp_files)(p['id'])
         except OSError as e: mail._append_failed_log('[%s] %s 换班准备交接文件失败：%s\n' % (time.strftime('%m-%d %H:%M:%S'), p['id'], e))
         if cur_eng == 'Claude' and not snap.get('stale'): agyrun.stop_idle_old_claude_sessions(p, snap.get('by_sid') or {})
         mail.maybe_start(); return 0, msg + ('你这一轮说完就停下，别再派活或改文件。' if (me and sid and me == sid) else '')
     old = s.get('name') or p.get('session') or (sid[:8] if sid else 'agy'); c_model, c_effort = restored_claude_config(p, doc=doc_now); tail_note_c = ''
-    if cur_eng == 'Agy':
-        from . import agyrun
-        tf = agyrun.write_prev_tail(p['id'], sid, old_engine='Agy'); tail_note_c = ('同时先读上一任 agy 会话最近对话摘录 %s。' % tf) if tf else ''
-    name = '%s-%s' % (title.replace(' · ', '-'), time.strftime('%m%d-%H%M')); report = posts.new_report_path(p['id'])
-    extra = tail_note_c + (LEADER_EXTRA.format(roster=paths.roster_file()) if p['role'] == 'leader' else '')
+    if cur_eng == 'Agy': from . import agyrun; tf = agyrun.write_prev_tail(p['id'], sid, old_engine='Agy'); tail_note_c = ('同时先读上一任 agy 会话最近对话摘录 %s。' % tf) if tf else ''
+    name = '%s-%s' % (title.replace(' · ', '-'), time.strftime('%m%d-%H%M')); report = posts.new_report_path(p['id']); extra = tail_note_c + (LEADER_EXTRA.format(roster=paths.roster_file()) if p['role'] == 'leader' else '')
     text = BRIEF.format(old=old, title=title, post=post, reports=paths.reports_dir(p['id']), leader_extra=extra, report=report); card.mark_starting(name, p['id'])
     try: job = ext.bg_new(name, text, c_model, c_effort, remote=p.get('role') in ext.REMOTE_ROLES)
     except ext.ExtError as e:
@@ -123,8 +106,7 @@ def _handoff(p, snap, me, force: bool = False, from_run_loop: bool = False) -> t
         return 1, '没拿到新会话后台编号（可能已起，先核对 claude agents 里有没有「%s」再决定是否重试）：%s' % (name, e)
     sent = time.time()
     try:
-        from . import agyrun, mail
-        new_sid = call._find_sid(job)
+        from . import agyrun, mail; new_sid = call._find_sid(job)
         if cur_eng == 'Agy':
             def finish_to_claude(d): apply_restored_claude_config(roster.by_id(d, p['id']), c_model, c_effort); call._record(d, p['id'], report, sent, name, new_sid)
             roster.update(finish_to_claude)
@@ -171,5 +153,4 @@ def _archive(p, snap) -> tuple:
         except ext.ExtError as e: warn = '后台会话没停掉：%s。请自己停（claude stop %s）。\n' % (e, job)
     for f, _ in mail.pending_mails(p['id']): mail._log_mail_failure(p, '收工时还没送', mail.move_mail(f, 'failed') or f, time.time())
     roster.update(lambda d: roster.archive(d, p['id'])); ended = '后台会话已停（没删）' if job and not warn else '后台会话还在跑' if job else '没有在跑的会话'
-    return 0, warn + ('已收工：「%s」不再显示在任务栏。岗位文件 %s 和汇报 %s/ 都留着；%s。' '以后 superclaude call 同一个名字，会接着用这个编号和岗位文件，开新会话。'
-                      % (title, paths.post_file(p['id']), paths.reports_dir(p['id']), ended))
+    return 0, warn + ('已收工：「%s」不再显示在任务栏。岗位文件 %s 和汇报 %s/ 都留着；%s。' '以后 superclaude call 同一个名字，会接着用这个编号和岗位文件，开新会话。' % (title, paths.post_file(p['id']), paths.reports_dir(p['id']), ended))

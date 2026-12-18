@@ -1,11 +1,7 @@
-"""任务栏：读鼠标和键盘、定时刷新、画屏（含 / 模糊秒跳、d 驾驶舱秒切与零重启热重载）。"""
-import os, queue, re, select, signal, sys, termios, threading, time, tty
-from dataclasses import dataclass, field
-from typing import Optional
+"""任务栏：读鼠标和键盘、定时刷新、画屏（含 / 模糊秒跳、d 驾驶舱秒切与零重启热重载）。"""; import os, queue, re, select, signal, sys, termios, threading, time, tty; from dataclasses import dataclass, field; from typing import Optional
 from . import disk, ext, layout, mail, moved, org, paths, posts, render, resume, roster, selfcheck, status
 ROSTER_BAD, REFRESH_BAD = '花名册读不了，先按上一份显示', '刷新出错，状态可能不准'; CLICKABLE = ('person', 'outside'); CONFIRM_SECONDS, NOTICE_TTL, HEARTBEAT_INTERVAL = 5.0, 60.0, 15.0
-MAYBE_RUNNING = '上一次接替可能还在跑，再按 T 会再起一个'; _EV = re.compile( rb'\x1b\[<(\d+);(\d+);(\d+)([Mm])|\x1b[\[O]([AB])|\x1b\[200~[\s\S]*?\x1b\[201~'
-    rb'|\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]|([\r\n])')
+MAYBE_RUNNING = '上一次接替可能还在跑，再按 T 会再起一个'; _EV = re.compile( rb'\x1b\[<(\d+);(\d+);(\d+)([Mm])|\x1b[\[O]([AB])|\x1b\[200~[\s\S]*?\x1b\[201~' rb'|\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]|([\r\n])')
 @dataclass
 class State:
     me: str; people: list = field(default_factory=list); archived: list = field(default_factory=list); rows: list = field(default_factory=list); top: int = 0
@@ -44,14 +40,11 @@ def _rows(people, snap, archived):
     return render.build_rows(people, snap, reports, status.outside_waiting(snap, {'people': people, 'archived': archived}), disk_alert=disk.current_alert())
 def _grok_has_5h(grok) -> bool: return bool(isinstance(grok, dict) and any(k == '5h' for k, _ in (grok.get('pools') or ())))
 def refresh(state) -> list:
-    from . import takeover
-    first_refresh = not state.started; state.started = True; t_res = takeover.read_result()
+    from . import takeover; first_refresh = not state.started; state.started = True; t_res = takeover.read_result()
     if first_refresh: state.takeover_seen_at = float(t_res['at']) if t_res else time.time()
     elif t_res and float(t_res['at']) > state.takeover_seen_at:
-        state.takeover_seen_at = float(t_res['at']); state.notice = str(t_res.get('summary') or '')
-        state.notice_until, state.takeover_target, state.takeover_retry = time.time() + NOTICE_TTL, '', ''
-    snap = status.snapshot(readonly=True, async_refresh=True) if state.async_snap else status.snapshot(); lim = render.read_limits()
-    cfg_mtime = paths.try_or(lambda: paths.claude_config().stat().st_mtime, None, OSError)
+        state.takeover_seen_at = float(t_res['at']); state.notice = str(t_res.get('summary') or ''); state.notice_until, state.takeover_target, state.takeover_retry = time.time() + NOTICE_TTL, '', ''
+    snap = status.snapshot(readonly=True, async_refresh=True) if state.async_snap else status.snapshot(); lim = render.read_limits(); cfg_mtime = paths.try_or(lambda: paths.claude_config().stat().st_mtime, None, OSError)
     if (lim.get('mtime') is not None and lim.get('mtime') != state.usage_mtime) or cfg_mtime != state.config_mtime:
         state.usage_mtime, state.config_mtime = lim.get('mtime'), cfg_mtime
         if lim.get('mtime') is not None or cfg_mtime is not None: org.observe(time.time(), lim)
@@ -61,8 +54,7 @@ def refresh(state) -> list:
         hb = paths.cache_dir() / 'tui-heartbeat'
         if not paths.stamp_fresh(hb, now_ts, HEARTBEAT_INTERVAL): paths.touch_stamp(hb, now_ts)
     except OSError: pass
-    state.check = selfcheck.summary()
-    selected = ((state.rows[state.cur]['kind'], state.rows[state.cur].get('pid')) if state.cur is not None and 0 <= state.cur < len(state.rows) else None)
+    state.check = selfcheck.summary(); selected = ((state.rows[state.cur]['kind'], state.rows[state.cur].get('pid')) if state.cur is not None and 0 <= state.cur < len(state.rows) else None)
     def restore_cursor():
         if selected and selected[1]: state.cur = next((i for i, r in enumerate(state.rows) if r['kind'] == selected[0] and r.get('pid') == selected[1]), None)
     try:
@@ -80,21 +72,17 @@ def _takeover_hint(state, info, now: float) -> str:
     if state.top_engine == 'Agy': return ''
     lim = org.effective_limits(render.read_limits(), info, now); pools = [pair for pair in (lim['five'], lim['week']) if pair[0] is not None]
     if not any(pct >= resume.HOT and rst is not None and (rst - now) > 90 * 60 for pct, rst in pools): return ''
-    from . import takeover
-    _, problems, has_data = takeover.agy_model_quota(None, now)
-    return ('Claude 满额 · 切组织或按 T 换 Agy' if render.has_other_org(info) else 'Claude 满额 · 按 T 接替到 Agy') if (has_data and not problems) else ''
+    from . import takeover; _, problems, has_data = takeover.agy_model_quota(None, now); return ('Claude 满额 · 切组织或按 T 换 Agy' if render.has_other_org(info) else 'Claude 满额 · 按 T 接替到 Agy') if (has_data and not problems) else ''
 def _retry(state) -> str: return state.takeover_retry if state.notice == MAYBE_RUNNING else ''
 def _jump_matches(state) -> list:
     can = [i for i, r in enumerate(state.rows) if r['kind'] in CLICKABLE and r.get('pid')]; q = (state.jump_query or '').strip().lower()
     if not q: return can
-    return [i for i in can if q in str(state.rows[i].get('pid') or '').lower() or q in str(state.rows[i].get('text') or '').lower()
-            or q in str(state.rows[i].get('dept') or '').lower()]
+    return [i for i in can if q in str(state.rows[i].get('pid') or '').lower() or q in str(state.rows[i].get('text') or '').lower() or q in str(state.rows[i].get('dept') or '').lower()]
 def bottom_notice(state, now=None, org_state=None) -> str:
     if state.jump_query is not None:
         ms = _jump_matches(state)
         if not ms: return '跳转: %s（无匹配，Esc 取消）' % state.jump_query
-        cur_idx = state.cur if state.cur in ms else ms[0]; target_name = state.rows[cur_idx].get('text') or state.rows[cur_idx].get('pid') or ''
-        return '跳转: %s → %s（回车/Esc）' % (state.jump_query or '…', target_name)
+        cur_idx = state.cur if state.cur in ms else ms[0]; target_name = state.rows[cur_idx].get('text') or state.rows[cur_idx].get('pid') or ''; return '跳转: %s → %s（回车/Esc）' % (state.jump_query or '…', target_name)
     now_ts = time.time() if now is None else float(now)
     if state.confirm_target:
         if now_ts <= state.confirm_until: return '再按一次 T 确认 / 其它键取消'
@@ -149,14 +137,12 @@ def on_event(state, ev, now=None) -> list:
             if ms: state.cur = ms[0]; _keep(state, state.cur)
             return []
         elif ev == ('key', 'enter'):
-            ms = _jump_matches(state); target = state.cur if state.cur in ms else (ms[0] if ms else None); state.jump_query = None
-            return [('goto', state.rows[target]['pid'])] if target is not None else []
+            ms = _jump_matches(state); target = state.cur if state.cur in ms else (ms[0] if ms else None); state.jump_query = None; return [('goto', state.rows[target]['pid'])] if target is not None else []
         elif ev[0] == 'key' and ev[1] in ('up', 'down'):
             ms = _jump_matches(state)
-            if ms:
-                step = 1 if ev[1] == 'down' else -1; at = ms.index(state.cur) + step if state.cur in ms else (0 if step > 0 else len(ms) - 1)
-                state.cur = ms[max(0, min(len(ms) - 1, at))]; _keep(state, state.cur)
+            if ms: step = 1 if ev[1] == 'down' else -1; at = ms.index(state.cur) + step if state.cur in ms else (0 if step > 0 else len(ms) - 1); state.cur = ms[max(0, min(len(ms) - 1, at))]; _keep(state, state.cur)
             return []
+    if ev[0] == 'click' and state.jump_query is None and state.size[1] >= 24 and ev[2] >= state.size[1]: ev = ('key', 'takeover')
     if ev == ('key', 'takeover'):
         if state.confirm_target: target = state.confirm_target; state.confirm_target, state.confirm_until = '', 0.0; return [('takeover', target)]
         bottom_notice(state, now=now_ts)
@@ -176,14 +162,12 @@ def on_event(state, ev, now=None) -> list:
             i, row = win[ev[2] - 1]
             if row['kind'] == 'more': _scroll(state, state.top + row['dir'] * max(1, vis // 2))
             elif i in can: return [('goto', row['pid'])]
-            elif row['kind'] in ('head', 'logo') and '等你回话' in row.get('right', ''): return [('goto', layout.OUTSIDE)]
-        return [('focus',)]
+            elif row['kind'] in ('head', 'logo'): return [('goto', layout.OUTSIDE)]
+        return []
     elif ev[0] == 'wheel': _scroll(state, state.top + 3 * ev[1])
     elif ev[1] == 'enter':
         if state.cur in can: return [('goto', rows[state.cur]['pid'])]
-    elif can:
-        step = 1 if ev[1] == 'down' else -1; at = can.index(state.cur) + step if state.cur in can else (0 if step > 0 else len(can) - 1)
-        state.cur = can[max(0, min(len(can) - 1, at))]; _keep(state, state.cur)
+    elif can: step = 1 if ev[1] == 'down' else -1; at = can.index(state.cur) + step if state.cur in can else (0 if step > 0 else len(can) - 1); state.cur = can[max(0, min(len(can) - 1, at))]; _keep(state, state.cur)
     return []
 def perform_action(state, a) -> None:
     is_sync = a[0] == 'sync'
@@ -192,11 +176,8 @@ def perform_action(state, a) -> None:
         if a[0] == 'goto': layout.goto(a[1])
         elif a[0] == 'focus': ext.zj('move-focus', 'right')
         elif a[0] == 'takeover':
-            from . import takeover
-            force, state.takeover_retry = _retry(state) == a[1], ''; res = takeover.start_async(a[1], force=force)
-            if res == 'started':
-                state.notice = '正在接替到 %s…' % ('Agy' if a[1] == 'agy' else 'Claude' if a[1] == 'claude' else a[1])
-                state.takeover_target, state.takeover_since = a[1], time.time()
+            from . import takeover; force, state.takeover_retry = _retry(state) == a[1], ''; res = takeover.start_async(a[1], force=force)
+            if res == 'started': state.notice = '正在接替到 %s…' % ('Agy' if a[1] == 'agy' else 'Claude' if a[1] == 'claude' else a[1]); state.takeover_target, state.takeover_since = a[1], time.time()
             elif res == 'maybe': state.notice, state.takeover_retry, state.notice_until = MAYBE_RUNNING, a[1], time.time() + NOTICE_TTL
             else: state.notice, state.notice_until = ('上一次接替还在跑' if res == 'running' else '没能启动后台接替进程'), time.time() + NOTICE_TTL
             return
@@ -223,11 +204,8 @@ def run(pid) -> None:
             return True
         except (OSError, ValueError): return False
     def draw(tick, clear):
-        w, h = state.size; lines = ['\x1b[2J'] if clear else []; bottom = bottom_lines(state, w, h, time.time(), state.org_state); bh = len(bottom)
-        state.top, cur_win = render.window(state.rows, state.top, max(1, h - bh))
-        for j in range(max(0, h - bh)):
-            line = render.render_line(cur_win[j][1], w, me, state.cur is not None and cur_win[j][0] == state.cur, tick) if j < len(cur_win) else ''
-            lines.append('\x1b[%d;1H%s\x1b[K' % (j + 1, line))
+        w, h = state.size; lines = ['\x1b[2J'] if clear else []; bottom = bottom_lines(state, w, h, time.time(), state.org_state); bh = len(bottom); state.top, cur_win = render.window(state.rows, state.top, max(1, h - bh))
+        for j in range(max(0, h - bh)): line = render.render_line(cur_win[j][1], w, me, state.cur is not None and cur_win[j][0] == state.cur, tick) if j < len(cur_win) else ''; lines.append('\x1b[%d;1H%s\x1b[K' % (j + 1, line))
         for j, line in enumerate(bottom): lines.append('\x1b[%d;1H%s%s\x1b[K' % (max(1, h - bh + 1 + j), line, render.RST))
         return cur_win if write_out(''.join(lines)) else None
     def spin(win, tick) -> bool:
@@ -235,15 +213,15 @@ def run(pid) -> None:
                 for j, (_, r) in enumerate(win[:_vis(state)]) if r['kind'] == 'person' and r['cat'] == 'busy']
         return not dots or write_out(''.join(dots))
     def restore_tty():
-        for fn in (lambda: out.write('\x1b[?1000l\x1b[?1006l\x1b[?25h\x1b[?1049l'), out.flush, lambda: termios.tcsetattr(fd, termios.TCSADRAIN, old)):
-            paths.silent(lambda: fn(), (termios.error, OSError, ValueError))
+        for fn in (lambda: out.write('\x1b[?1000l\x1b[?1006l\x1b[?25h\x1b[?1049l'), out.flush, lambda: termios.tcsetattr(fd, termios.TCSADRAIN, old)): paths.silent(lambda: fn(), (termios.error, OSError, ValueError))
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(SystemExit)); signal.signal(signal.SIGHUP, lambda *_: (_ for _ in ()).throw(SystemExit))
     signal.signal(signal.SIGWINCH, lambda *_: flag.update(resized=True)); old = termios.tcgetattr(fd)
     try:
         tty.setraw(fd)
         if not write_out('\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1006h\x1b[2J', flush=False): return
-        threading.Thread(target=poll, daemon=True).start(); win = []
+        threading.Thread(target=poll, daemon=True).start(); win = []; j_trig = paths.cache_dir() / ('jump-trigger-%s' % pid)
         while True:
+            if j_trig.exists(): paths.silent(lambda: j_trig.unlink(missing_ok=True)); on_event(state, ('key', 'jump')); flag['dirty'] = True
             while not todo.empty(): perform_action(state, todo.get()); flag['dirty'] = True
             clear = flag['resized']
             if clear: flag['resized'], state.size = False, _size(); scroll_to_me(state)

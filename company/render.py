@@ -1,13 +1,8 @@
-"""任务栏的行和画法：全是纯函数，把花名册和状态变成一行行数据，再画成宽度正好的带色字符串。"""
-import functools, math, re, time, unicodedata
-from datetime import datetime
-from . import org, paths, status
-SPIN = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'; FG = {'text': '205;214;244', 'dim': '127;132;156', 'accent': '137;180;250',
-      'busy': '166;227;161', 'wait': '249;226;175', 'idle': '127;132;156', 'hot': '243;139;168', 'quota': '243;139;168',
+"""任务栏的行和画法：全是纯函数，把花名册和状态变成一行行数据，再画成宽度正好的带色字符串。"""; import functools, math, re, time, unicodedata; from datetime import datetime; from . import org, paths, status
+SPIN = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'; FG = {'text': '205;214;244', 'dim': '127;132;156', 'accent': '137;180;250', 'busy': '166;227;161', 'wait': '249;226;175', 'idle': '127;132;156', 'hot': '243;139;168', 'quota': '243;139;168',
       'report': '137;180;250', 'off': '88;91;112', 'none': '88;91;112', 'ext': '203;166;247', 'lead': '250;179;135', 'console': '148;226;213',
       'five_tag': '137;220;235', 'five_ok': '137;220;235', 'five_warn': '116;199;236', 'week_tag': '203;166;247', 'week_ok': '203;166;247', 'week_warn': '250;179;135'}
-RST, BOLD, ITALIC, UNBOLD, UNITALIC = '\x1b[0m', '\x1b[1m', '\x1b[3m', '\x1b[22m', '\x1b[23m'; SEL_BG = '\x1b[48;2;49;50;68m'
-ALERT = '\x1b[48;2;243;139;168m\x1b[38;2;30;30;46m' + BOLD
+RST, BOLD, ITALIC, UNBOLD, UNITALIC = '\x1b[0m', '\x1b[1m', '\x1b[3m', '\x1b[22m', '\x1b[23m'; SEL_BG = '\x1b[48;2;49;50;68m'; ALERT = '\x1b[48;2;243;139;168m\x1b[38;2;30;30;46m' + BOLD
 ENGINE_ICONS = {'Claude': ('✻', '217;119;87'), 'Agy': ('✦', '137;220;235'), 'Grok': ('⬢', '205;214;244'), 'DeepSeek': ('◗', '77;107;254')}
 _ANSI = re.compile(r'\x1b\[[0-9;]*m'); _PX_C, _PX_C2, _PX_G, _PX_A, _PX_A2, _PX_M = '250;179;135', '230;130;95', '249;226;175', '137;220;235', '137;180;250', '203;166;247'
 LEFT_W = 6; _POOLS = (('five_hour', '5h'), ('weekly', 'Week'), ('month', 'Month')); _ISO_FRAC = re.compile(r'\.(\d+)(?=(?:[Zz]|[+-]\d{2}:\d{2})$)')
@@ -57,10 +52,8 @@ def _eng_name(e): return 'Agy' if e == 'agy' else (e or 'Claude')
 def build_rows(people, snap, reports, outside=0, disk_alert=''):
     sts = {p['id']: status.of(p, snap, reports.get(p['id'])) for p in people}; waiting = sum(1 for c, _ in sts.values() if c == 'wait') + outside
     wait_txt = '等你回话 %d' % waiting if waiting else ''; stale = bool(snap.get('stale')); right = ('状态可能过期' + (' · ' + wait_txt if wait_txt else '')) if stale else wait_txt
-    rows = [{'kind': 'blank'}, {'kind': 'logo', 'slot': 0, 'text': '', 'right': right},
-            {'kind': 'head', 'slot': 1, 'text': 'SuperCompany', 'right': right, 'wait': wait_txt, 'stale': stale},
-            {'kind': 'logo', 'slot': 2, 'text': 'Claude × Agy', 'right': right, 'wait': wait_txt, 'stale': stale},
-            {'kind': 'logo', 'slot': 3, 'text': '', 'right': right}, {'kind': 'blank'}]
+    rows = [{'kind': 'blank'}, {'kind': 'logo', 'slot': 0, 'text': '', 'right': right}, {'kind': 'head', 'slot': 1, 'text': 'SuperCompany', 'right': right, 'wait': wait_txt, 'stale': stale},
+            {'kind': 'logo', 'slot': 2, 'text': 'Claude × Agy', 'right': right, 'wait': wait_txt, 'stale': stale}, {'kind': 'logo', 'slot': 3, 'text': '', 'right': right}, {'kind': 'blank'}]
     if disk_alert: rows.append({'kind': 'alert', 'text': disk_alert})
     quota = sum(1 for c, text in sts.values() if c == 'quota' and text != status.NET_LABEL)
     if quota: rows.append({'kind': 'alert', 'text': '%d 个额度用完 · 去那页 /model 换模型' % quota})
@@ -73,13 +66,9 @@ def build_rows(people, snap, reports, outside=0, disk_alert=''):
             if dept is not None: rows.append({'kind': 'blank'})
             dept, dept_eng = d, ''
             if d == '外包 Agent': rows.append({'kind': 'ext_head', 'text': '外包 · 按次叫'})
-            elif d:
-                grp = by_dept[d]; dept_eng = _eng_name(next((x for x in grp if x.get('role') == 'leader'), grp[0]).get('engine'))
-                rows.append({'kind': 'dept', 'text': d, 'eng': dept_eng})
-        cat, text = sts[p['id']]; eng = _eng_name(p.get('engine'))
-        rows.append({'kind': 'person', 'pid': p['id'], 'dept': d, 'text': _eng_name(p['name']) if is_ext else p['name'],
-                     'right': text, 'cat': cat, 'indent': 2 if (d or is_ext) else 0, 'role': p.get('role'),
-                     'eng': '' if is_ext else (eng if (not d or eng != dept_eng) else ''), 'ext_eng': eng if is_ext else ''})
+            elif d: grp = by_dept[d]; dept_eng = _eng_name(next((x for x in grp if x.get('role') == 'leader'), grp[0]).get('engine')); rows.append({'kind': 'dept', 'text': d, 'eng': dept_eng})
+        cat, text = sts[p['id']]; eng = _eng_name(p.get('engine')); rows.append({'kind': 'person', 'pid': p['id'], 'dept': d, 'text': _eng_name(p['name']) if is_ext else p['name'],
+                     'right': text, 'cat': cat, 'indent': 2 if (d or is_ext) else 0, 'role': p.get('role'), 'eng': '' if is_ext else (eng if (not d or eng != dept_eng) else ''), 'ext_eng': eng if is_ext else ''})
     if outside > 0: rows += [{'kind': 'blank'}, {'kind': 'outside', 'pid': '_outside', 'cat': 'wait', 'text': '任务栏以外还有 %d 个在等你' % outside}]
     return rows
 def window(rows, top, vis):
@@ -105,8 +94,8 @@ def render_line(row, width, me, is_cur, tick=0):
     if ic and dw(base) + 2 <= eroom: name, icon_part, nw = base, ' ' + fg(ic[1]) + ic[0], ew + dw(base) + 2
     elif dw(base) <= eroom: name, icon_part, nw = base, '', ew + dw(base)
     else: name = clip(clip(base, max(0, eroom - 1)) + '…', eroom); icon_part, nw = '', ew + dw(name)
-    gap = width - dw(left) - 2 - nw - dw(right) - 1; role = row.get('role'); idle_dot = '▸' if role == 'leader' else '▹' if role == 'staff' else '●'
-    bullet = fg(row['cat']) + (SPIN[tick % len(SPIN)] if row['cat'] == 'busy' else idle_dot) + ' '; office, use_italic = (role == 'console'), (role in ('leader', 'staff'))
+    gap = width - dw(left) - 2 - nw - dw(right) - 1; role = row.get('role'); idle_dot = '▸' if role == 'leader' else '▹' if role in ('staff', 'helper') else '●'
+    bullet = fg(row['cat']) + (SPIN[tick % len(SPIN)] if row['cat'] == 'busy' else idle_dot) + ' '; office, use_italic = (role == 'console'), (role in ('leader', 'staff', 'helper'))
     name_color = 'dim' if ext_eng else 'console' if office else 'dim' if row['cat'] == 'none' else 'lead' if role == 'leader' else 'text'
     line = ((SEL_BG if mine else '') + left + bullet + lead_icon + (BOLD if mine or office else '') + (ITALIC if use_italic else '')
             + fg(name_color) + name + (UNITALIC if use_italic else '') + UNBOLD + icon_part + ' ' * gap + fg(row['cat']) + right + ' ' + RST)
@@ -124,8 +113,7 @@ def read_limits():
         out.update(age=time.time() - st.st_mtime, mtime=st.st_mtime, mtime_ns=st.st_mtime_ns)
     except AttributeError: pass
     return out
-def fmt_left(sec):
-    sec = int(max(0, sec)); d, h, m = sec // 86400, sec % 86400 // 3600, sec % 3600 // 60; return '%dd%dh' % (d, h) if d else '%dh%02dm' % (h, m) if h else '%dm' % m
+def fmt_left(sec): sec = int(max(0, sec)); d, h, m = sec // 86400, sec % 86400 // 3600, sec % 3600 // 60; return '%dd%dh' % (d, h) if d else '%dh%02dm' % (h, m) if h else '%dm' % m
 def _level(pct): return 'busy' if pct < 60 else 'wait' if pct < 85 else 'hot'
 def _tag_color(label): s = str(label).strip(); return 'five_tag' if s == '5h' else 'week_tag' if s in ('Week', 'Wk', 'W', 'Month', 'Mo') else 'dim'
 def _pool_color(label, pct):
@@ -162,16 +150,13 @@ def _current_org(state):
     return info
 def _org_title(state, limits, width, full=False):
     switched = state.get('switched_at') if isinstance(state, dict) else None; mtime = limits.get('mtime') if isinstance(limits, dict) else None
-    pending = type(switched) in (int, float) and (type(mtime) not in (int, float) or mtime <= switched)
-    has_uid = isinstance(state, dict) and isinstance(state.get('uuid'), str) and bool(state['uuid'])
-    raw = (org.label(_current_org(state), 99, _other_org(state)) if has_uid else '') or 'Claude'
-    prefix, suffix = (' ' if (full or raw.startswith('Claude')) else ' Claude · '), ('（待刷新）' if pending else '')
+    pending = type(switched) in (int, float) and (type(mtime) not in (int, float) or mtime <= switched); has_uid = isinstance(state, dict) and isinstance(state.get('uuid'), str) and bool(state['uuid'])
+    raw = (org.label(_current_org(state), 99, _other_org(state)) if has_uid else '') or 'Claude'; prefix, suffix = (' ' if (full or raw.startswith('Claude')) else ' Claude · '), ('（待刷新）' if pending else '')
     return _segs([('title', prefix + clip(raw, max(0, width - dw(prefix) - dw(suffix))) + suffix)], max(0, width))
 def _reset_text(at, fmt): return paths.try_or(lambda: time.strftime(fmt, time.localtime(at)) if at is not None else '', '', (TypeError, ValueError, OverflowError, OSError))
 def _pct(v): v = _num(v); return None if v is None else round(max(0, min(100, v)))
 def _other_summary(info, now):
-    five, week = org._pair(info.get('five')), org._pair(info.get('week')); five_pct, five_rst, week_pct, week_rst = _pct(five[0]), _num(five[1]), _pct(week[0]), _num(week[1])
-    five_stamp = _reset_text(five_rst, '%H:%M')
+    five, week = org._pair(info.get('five')), org._pair(info.get('week')); five_pct, five_rst, week_pct, week_rst = _pct(five[0]), _num(five[1]), _pct(week[0]), _num(week[1]); five_stamp = _reset_text(five_rst, '%H:%M')
     if five_pct is not None and five_pct >= 95 and five_rst is not None and now <= five_rst and five_stamp: return '5h %d%% · %s 重置' % (five_pct, five_stamp)
     if week_rst is not None and now > week_rst: return '周额度已重置'
     if week_pct is None: return '周额度读不出'
@@ -205,12 +190,10 @@ def _pools_from_doc(doc, now, with_resets=False, key=None):
             p = usage.get(pkey); pct = _num(p.get('percent')) if isinstance(p, dict) else None
             if pct is not None: rst = _utc(p.get('reset')); got[label] = 0 if rst is not None and rst < now else max(0, min(100, round(pct))); resets[label] = rst
     except (ValueError, KeyError, AttributeError, TypeError): return None
-    pools = [(k, got[k]) for k in ('5h', 'Week' if 'Week' in got else 'Month') if k in got]
-    return (dict({'pools': pools, 'at': fetched}, **({'resets': resets} if with_resets else {}))) if pools else None
+    pools = [(k, got[k]) for k in ('5h', 'Week' if 'Week' in got else 'Month') if k in got]; return (dict({'pools': pools, 'at': fetched}, **({'resets': resets} if with_resets else {}))) if pools else None
 def _pools(path, now, with_resets=False, key=None): return _pools_from_doc(paths.cached_json(path), now, with_resets, key)
 def read_helper_limits(now=None, with_resets=False):
-    now = time.time() if now is None else now; agy_doc = paths.cached_json(paths.agy_usage_file())
-    gem, tp = _pools_from_doc(agy_doc, now, with_resets, 'gemini'), _pools_from_doc(agy_doc, now, with_resets, '3p')
+    now = time.time() if now is None else now; agy_doc = paths.cached_json(paths.agy_usage_file()); gem, tp = _pools_from_doc(agy_doc, now, with_resets, 'gemini'), _pools_from_doc(agy_doc, now, with_resets, '3p')
     return {'grok': _pools(paths.grok_usage_file(), now, with_resets), 'agy': ({'gemini': gem, '3p': tp, 'at': (gem or tp)['at']} if (gem or tp) else None)}
 def _agy_row(tag, short, bucket, width):
     if not bucket: return _segs([('dim', ' ' + tag + ' '), ('off', '暂无数据')] if width >= 13 else [('off', ' 暂无数据')], width)
@@ -227,25 +210,18 @@ def _acct_bars(name, used):
     pref = _CLAUDE_BARS[1] if '个人' in name else _CLAUDE_BARS[0] if '团队' in name else None
     pal = pref if (pref and pref not in used) else next((p for p in _CLAUDE_BARS if p not in used), _CLAUDE_BARS[-1]); used.add(pal); return pal
 def _agy_bucket_acct(name, bdata):
-    bdata = bdata if isinstance(bdata, dict) else {}; pools, resets = dict(bdata.get('pools') or ()), bdata.get('resets') or {}
-    return (name, (pools.get('5h'), resets.get('5h')), (pools.get('Week'), resets.get('Week')))
+    bdata = bdata if isinstance(bdata, dict) else {}; pools, resets = dict(bdata.get('pools') or ()), bdata.get('resets') or {}; return (name, (pools.get('5h'), resets.get('5h')), (pools.get('Week'), resets.get('Week')))
 def _grok_acct(grok):
-    pools = dict(grok['pools']) if isinstance(grok, dict) else {}; resets = (grok.get('resets') or {}) if isinstance(grok, dict) else {}
-    wk = 'Month' if 'Month' in pools and 'Week' not in pools else 'Week'
+    pools = dict(grok['pools']) if isinstance(grok, dict) else {}; resets = (grok.get('resets') or {}) if isinstance(grok, dict) else {}; wk = 'Month' if 'Month' in pools and 'Week' not in pools else 'Week'
     return ('Grok', (pools['5h'], resets.get('5h')) if '5h' in pools else None, (pools.get(wk), resets.get(wk), 'Mo' if wk == 'Month' else 'Wk'))
 def agy_lines(limits_agy, width, now, notice='', extra=False):
-    from . import agy
-    width = max(0, width); cur = paths.try_or(lambda: agy.bucket(agy.default_model()), None, agy.AgyError)
+    from . import agy; width = max(0, width); cur = paths.try_or(lambda: agy.bucket(agy.default_model()), None, agy.AgyError)
     first = (fg('hot') + pad(' ' + notice, width) + RST if notice else _segs([('title', ' Agy · ' + _BUCKET_LABELS[cur] if cur in _BUCKET_LABELS else ' Agy')], width))
     bdata = limits_agy.get(cur) if (cur and isinstance(limits_agy, dict)) else None; pools = dict(bdata.get('pools') or ()) if isinstance(bdata, dict) else {}
-    resets = (bdata.get('resets') or {}) if isinstance(bdata, dict) else {}
-    rows = [first, bar_line('5h', pools.get('5h'), resets.get('5h'), width, now), bar_line('Week', pools.get('Week'), resets.get('Week'), width, now)]
-    if extra == 'compact':
-        rows.append(_agy_row('3P ', '3', limits_agy.get('3p') if isinstance(limits_agy, dict) else None, width) if cur == 'gemini'
+    resets = (bdata.get('resets') or {}) if isinstance(bdata, dict) else {}; rows = [first, bar_line('5h', pools.get('5h'), resets.get('5h'), width, now), bar_line('Week', pools.get('Week'), resets.get('Week'), width, now)]
+    if extra == 'compact': rows.append(_agy_row('3P ', '3', limits_agy.get('3p') if isinstance(limits_agy, dict) else None, width) if cur == 'gemini'
                     else _agy_row('Gem', 'G', limits_agy.get('gemini') if isinstance(limits_agy, dict) else None, width) if cur == '3p' else _segs([('off', ' 暂无数据')], width))
-    elif extra:
-        okey = 'gemini' if cur == '3p' else '3p'
-        rows += account_lines([_agy_bucket_acct(_BUCKET_LABELS[okey], limits_agy.get(okey) if isinstance(limits_agy, dict) else None)], width, now)
+    elif extra: okey = 'gemini' if cur == '3p' else '3p'; rows += account_lines([_agy_bucket_acct(_BUCKET_LABELS[okey], limits_agy.get(okey) if isinstance(limits_agy, dict) else None)], width, now)
     return rows
 def _pct_left(pair, now):
     if not isinstance(pair, (list, tuple)) or len(pair) < 2: return None, ''
@@ -282,7 +258,6 @@ def agy_lower_lines(limits, state, grok, width, now):
 def claude_lower_lines(state, h_lim, width, now):
     accts, other = [], _other_org(state)
     if other is not None: accts.append((org.label(other, 99, _current_org(state)) or 'Claude', org._pair(other.get('five')), org._pair(other.get('week'))))
-    agy_lim = h_lim.get('agy') if isinstance(h_lim, dict) and isinstance(h_lim.get('agy'), dict) else {}
-    accts += [_agy_bucket_acct('Agy Gem', agy_lim.get('gemini')), _agy_bucket_acct('Agy 3P', agy_lim.get('3p')),
+    agy_lim = h_lim.get('agy') if isinstance(h_lim, dict) and isinstance(h_lim.get('agy'), dict) else {}; accts += [_agy_bucket_acct('Agy Gem', agy_lim.get('gemini')), _agy_bucket_acct('Agy 3P', agy_lim.get('3p')),
               _grok_acct(h_lim.get('grok') if isinstance(h_lim, dict) else None)]
     return [_rule(width)] + account_lines(accts, width, now)

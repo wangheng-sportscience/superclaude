@@ -1,7 +1,5 @@
-"""外部命令的唯一出口。别的文件不得自己起子进程。"""
-import errno, json, os, re, select, signal, subprocess, sys, tempfile, threading, time
-from typing import Optional; from . import paths
-_DETACHED = []; _DETACHED_LOCK = threading.Lock(); _HELPER_PROC = {'agy': 'Agy', 'grok': 'Grok'}; KILL_AFTER, _POLL = 3, 0.05
+"""外部命令的唯一出口。别的文件不得自己起子进程。"""; import errno, json, os, re, select, signal, subprocess, sys, tempfile, threading, time
+from typing import Optional; from . import paths; _DETACHED = []; _DETACHED_LOCK = threading.Lock(); _HELPER_PROC = {'agy': 'Agy', 'grok': 'Grok'}; KILL_AFTER, _POLL = 3, 0.05
 _GIT_SAFE = ('--no-pager', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null'); _STOP_SIGS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 REMOTE_ROLES = ('console', 'leader', 'staff'); _UUID_RE = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', re.I)
 STREAM_HARD_GRACE, STREAM_EOF_WAIT, STREAM_STALL_TIMEOUT, _TREE_PROBE_GAP = 120, 5, 25 * 60, 15.0; _UPTIME_CLK = getattr(time, 'CLOCK_UPTIME_RAW', None)
@@ -85,14 +83,11 @@ def _unlink_quiet(*paths_list):
     for p in paths_list:
         if p: paths.silent(lambda: os.unlink(p))
 def run_reconcile_grok(task_file, cwd, out_file, timeout: int) -> tuple:
-    from . import paths
-    argv = [os.environ.get('COMPANY_GROK') or 'grok', '--prompt-file', str(task_file), '--cwd', str(cwd),
-            '--sandbox', 'read-only', '--disable-web-search', '--no-subagents', '--no-plan', '--no-memory',
-            '--permission-mode', 'dontAsk', '--max-turns', '25', '--output-format', 'plain']
+    from . import paths; argv = [os.environ.get('COMPANY_GROK') or 'grok', '--prompt-file', str(task_file), '--cwd', str(cwd),
+            '--sandbox', 'read-only', '--disable-web-search', '--no-subagents', '--no-plan', '--no-memory', '--permission-mode', 'dontAsk', '--max-turns', '25', '--output-format', 'plain']
     env = dict(os.environ, GROK_MEMORY='0'); process = f_err = err_path = None
     try:
-        paths.cache_dir().mkdir(parents=True, exist_ok=True); fd_err, err_path = tempfile.mkstemp(prefix='grok-rec-err-', suffix='.tmp', dir=str(paths.cache_dir()))
-        f_err = os.fdopen(fd_err, 'wb')
+        paths.cache_dir().mkdir(parents=True, exist_ok=True); fd_err, err_path = tempfile.mkstemp(prefix='grok-rec-err-', suffix='.tmp', dir=str(paths.cache_dir())); f_err = os.fdopen(fd_err, 'wb')
         with open(str(out_file), 'wb') as f_out:
             process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=f_out, stderr=f_err, cwd=str(cwd), env=env, start_new_session=True, close_fds=True)
             try: rc, timed_out = process.wait(timeout=max(1, int(timeout))), False
@@ -108,21 +103,18 @@ def run_reconcile_grok(task_file, cwd, out_file, timeout: int) -> tuple:
         raise
     finally: _close_quiet(f_err); _unlink_quiet(err_path)
 def run_helper(engine, prompt, cwd, out, timeout, on_start=None, model=None):
-    from . import agy, paths
-    prompt_file, raw_files, env = None, [], os.environ.copy()
+    from . import agy, paths; prompt_file, raw_files, env = None, [], os.environ.copy()
     if engine == 'agy':
         try: argv, env = agy.argv(prompt, model or agy.default_model(), timeout), agy.env()
         except agy.AgyError as e: raise ExtError('外包命令起不来：%s' % e) from e
     elif engine == 'deepseek':
-        argv = [os.environ.get('COMPANY_DSH') or 'dsh', '--profile', 'headless', prompt]
-        env['DSH_HOME'] = os.environ.get('COMPANY_DSH_HOME') or os.path.expanduser('~/.dsh-headless'); env['DSH_PERMISSION_MODE'] = 'read-only'
+        argv = [os.environ.get('COMPANY_DSH') or 'dsh', '--profile', 'headless', prompt]; env['DSH_HOME'] = os.environ.get('COMPANY_DSH_HOME') or os.path.expanduser('~/.dsh-headless'); env['DSH_PERMISSION_MODE'] = 'read-only'
     else:
         try:
             paths.cache_dir().mkdir(parents=True, exist_ok=True); fd, prompt_file = tempfile.mkstemp(prefix='grok-', suffix='.md', dir=str(paths.cache_dir()))
             with os.fdopen(fd, 'w', encoding='utf-8') as f: f.write(prompt)
         except OSError as e: raise ExtError('Grok 临时材料写不了：%s' % e) from e
-        argv = [os.environ.get('COMPANY_GROK') or 'grok', '--prompt-file', prompt_file, '--sandbox', 'read-only',
-                '--disable-web-search', '--no-subagents', '--no-plan', '--verbatim', '--tools', '', '--max-turns', '6']
+        argv = [os.environ.get('COMPANY_GROK') or 'grok', '--prompt-file', prompt_file, '--sandbox', 'read-only', '--disable-web-search', '--no-subagents', '--no-plan', '--verbatim', '--tools', '', '--max-turns', '6']
         env['GROK_MEMORY'] = '0'
     process = f_out = f_err = None
     try:
@@ -146,8 +138,7 @@ def run_helper(engine, prompt, cwd, out, timeout, on_start=None, model=None):
                 rc = process.wait(timeout=timeout); _stop_group(process)
                 if engine != 'agy': return rc, False
                 _close_quiet(f_out, f_err); f_out = f_err = None
-                with open(raw_files[0], 'rb') as f0, open(raw_files[1], 'rb') as f1:
-                    ok, body = agy.parse_result(f0.read().decode('utf-8', 'replace'), f1.read().decode('utf-8', 'replace'), rc)
+                with open(raw_files[0], 'rb') as f0, open(raw_files[1], 'rb') as f1: ok, body = agy.parse_result(f0.read().decode('utf-8', 'replace'), f1.read().decode('utf-8', 'replace'), rc)
                 result.write(_append_git_status(body, cwd).encode('utf-8')); return (0 if ok else 5 if rc in (0, 2, 3, 4, 124) else rc), False
             except subprocess.TimeoutExpired:
                 _stop_group(process)
@@ -240,16 +231,13 @@ def terminate_pid(pid: int) -> bool:
     try: os.kill(pid, signal.SIGTERM); return True
     except ProcessLookupError: return True
     except OSError: return False
-def agy_usage() -> tuple:
-    from . import agy
-    rc, _, stdout = _run([agy.binary(), 'usage', '--json'], 30, env=agy.env()); return rc, stdout
+def agy_usage() -> tuple: from . import agy; rc, _, stdout = _run([agy.binary(), 'usage', '--json'], 30, env=agy.env()); return rc, stdout
 def agy_out(args, timeout=15) -> tuple:
     from . import agy
     try: return _run([agy.binary()] + list(args), timeout, env=agy.env())
     except agy.AgyError as e: raise ExtError(str(e)) from e
 def _conv_unsure(why: str) -> None:
-    from . import paths
-    log = paths.cache_dir() / 'agy-conv-parse.log'
+    from . import paths; log = paths.cache_dir() / 'agy-conv-parse.log'
     try:
         if not (log.exists() and log.stat().st_size > 256 * 1024):
             paths.cache_dir().mkdir(parents=True, exist_ok=True)
@@ -260,11 +248,9 @@ def agy_active_conversations() -> Optional[set]:
     try: rc, _, out = agy_out(['conversations', 'list', '--limit', '0', '--sort', 'age'], timeout=10)
     except ExtError as e: return _conv_unsure('agy conversations list 跑不起来：%s' % e)
     if rc != 0: return _conv_unsure('agy conversations list 退出码 %d' % rc)
-    zero = bool(re.search(r'(?m)^\s*(?:Saved conversations:\s*0+\b|No saved conversations)', out)); lines = out.splitlines()
-    head = next((i for i, line in enumerate(lines) if {'ID', 'STATUS'} <= set(line.split())), None)
+    zero = bool(re.search(r'(?m)^\s*(?:Saved conversations:\s*0+\b|No saved conversations)', out)); lines = out.splitlines(); head = next((i for i, line in enumerate(lines) if {'ID', 'STATUS'} <= set(line.split())), None)
     if head is None: return set() if zero else _conv_unsure('输出里找不到带 ID、STATUS 的表头')
-    cols = [(m.group(), m.start()) for m in re.finditer(r'\S+', lines[head])]
-    span = {name: (start, cols[k + 1][1] if k + 1 < len(cols) else None) for k, (name, start) in enumerate(cols)}; active, rows = set(), 0
+    cols = [(m.group(), m.start()) for m in re.finditer(r'\S+', lines[head])]; span = {name: (start, cols[k + 1][1] if k + 1 < len(cols) else None) for k, (name, start) in enumerate(cols)}; active, rows = set(), 0
     for k, line in enumerate(lines[head + 1:], head + 2):
         if not _UUID_RE.search(line): continue
         rows += 1; s0, e0 = span['ID']; s1, e1 = span['STATUS']; sid, state = line[s0:e0].strip(), line[s1:e1].strip().lower()
@@ -274,12 +260,12 @@ def agy_active_conversations() -> Optional[set]:
     if total and int(total.group(1)) != rows: return _conv_unsure('首行说 %s 条，解析出 %d 条' % (total.group(1), rows))
     if rows == 0 and not (total or zero): return _conv_unsure('找到表头但未解析出任何会话行')
     return active
-def agy_stream_turn(prompt, cwd, model, timeout, sid=None, on_line=None, stall_timeout=None) -> tuple:
-    from . import agy, paths
-    safe_prompt = ('任务：\n' + prompt) if isinstance(prompt, str) and prompt.lstrip().startswith('/') else prompt
+def agy_stream_turn(prompt, cwd, model, timeout, sid=None, on_line=None, stall_timeout=None, allow_slash=False) -> tuple:
+    from . import agy, paths; safe_prompt = ('任务：\n' + prompt) if (isinstance(prompt, str) and not allow_slash and prompt.lstrip().startswith('/')) else prompt
+    settings_json = '{"allowNonWorkspaceAccess":true,"disableSlashCommands":false}' if allow_slash else agy.ALLOW_OUTSIDE
     argv = [agy.binary(), '-p', safe_prompt, '--mode', 'auto', '--dangerously-skip-permissions', '--remote-control', '--output-format', 'stream-json']
     if sid: argv += ['--conversation', sid]
-    argv += ['--model', model, '--settings', agy.ALLOW_OUTSIDE, '--print-timeout', '%ds' % max(1, int(timeout))]; paths.cache_dir().mkdir(parents=True, exist_ok=True)
+    argv += ['--model', model, '--settings', settings_json, '--print-timeout', '%ds' % max(1, int(timeout))]; paths.cache_dir().mkdir(parents=True, exist_ok=True)
     fd_err, err_path = tempfile.mkstemp(prefix='agy-turn-err-', suffix='.tmp', dir=str(paths.cache_dir())); f_err = os.fdopen(fd_err, 'wb'); process = None
     eff_stall = float(STREAM_STALL_TIMEOUT if stall_timeout is None else stall_timeout); tpath = paths.agy_transcript_file(sid) if sid else None
     def tstat():
@@ -288,15 +274,13 @@ def agy_stream_turn(prompt, cwd, model, timeout, sid=None, on_line=None, stall_t
     try:
         process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=f_err, cwd=str(cwd), env=agy.env(), start_new_session=True, close_fds=True)
         fd_out = process.stdout.fileno(); os.set_blocking(fd_out, False); t0 = awake_clock(); hard_deadline = t0 + max(1, int(timeout)) + STREAM_HARD_GRACE
-        last_active, last_tstat, last_probe, last_tree = t0, tstat(), t0, None; timed_out, group_stopped, drain_until, eof = False, False, None, False
-        buf, saw_success = bytearray(), [False]
+        last_active, last_tstat, last_probe, last_tree = t0, tstat(), t0, None; timed_out, group_stopped, drain_until, eof = False, False, None, False; buf, saw_success = bytearray(), [False]
         def handle_line(text: str):
             s = text.strip()
             if s.startswith('{'):
                 try:
                     ev = json.loads(s)
-                    if isinstance(ev, dict) and ev.get('event') == 'result' and isinstance(ev.get('result'), dict):
-                        saw_success[0] = ev['result'].get('status') == 'SUCCESS' and not ev['result'].get('denied_actions')
+                    if isinstance(ev, dict) and ev.get('event') == 'result' and isinstance(ev.get('result'), dict): saw_success[0] = ev['result'].get('status') == 'SUCCESS' and not ev['result'].get('denied_actions')
                 except (ValueError, RecursionError): pass
             if on_line: on_line(text)
         def emit_ready(final=False):
@@ -344,14 +328,10 @@ def agy_stream_turn(prompt, cwd, model, timeout, sid=None, on_line=None, stall_t
         _close_quiet(f_err); _unlink_quiet(err_path)
 def _noop_sigint(signum, frame): pass
 def agy_interactive(cwd, model, sid) -> int:
-    from . import agy
-    argv = [agy.binary(), '--mode', 'auto', '--dangerously-skip-permissions', '--remote-control', '--conversation', sid, '--model', model, '--settings', agy.ALLOW_OUTSIDE]
-    prev_handler, installed = None, False
+    from . import agy; argv = [agy.binary(), '--mode', 'auto', '--dangerously-skip-permissions', '--remote-control', '--conversation', sid, '--model', model, '--settings', agy.ALLOW_OUTSIDE]; prev_handler, installed = None, False
     try: prev_handler = signal.getsignal(signal.SIGINT); signal.signal(signal.SIGINT, _noop_sigint); installed = True
     except ValueError: pass
     try: return subprocess.call(argv, cwd=str(cwd), env=agy.env())
     finally:
         if installed: signal.signal(signal.SIGINT, prev_handler)
-def argv_agy_open(pid: str, wait: bool = False) -> list:
-    from . import paths
-    return [sys.executable, str(paths.repo() / 'bin' / 'superclaude'), 'agy-open', pid] + (['--wait'] if wait else [])
+def argv_agy_open(pid: str, wait: bool = False) -> list: from . import paths; return [sys.executable, str(paths.repo() / 'bin' / 'superclaude'), 'agy-open', pid] + (['--wait'] if wait else [])

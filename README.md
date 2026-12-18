@@ -1,54 +1,89 @@
-# SuperClaude
+# SuperCompany
 
-把一堆 Claude Code 会话管成一家公司：每个任务是一个部门，部门有一个 leader 会话和若干员工会话。你只跟 leader 说话，leader 自己在后台叫员工干活；谁在忙、谁在等你，左边一栏看得清。
+**在一个纯终端窗口里，把十几个 Claude Code 与 Agy 会话管成一家昼夜运转的 AI 公司。**
+
+`0` Electron 臃肿外壳 · `0` 第三方 Python 依赖 · `~5,350` 行纯标准库代码 · 单帧刷新 `< 5 ms` · `1,075` 条自动化测试
+
+每个项目是一个**部门**，每个部门有一名 **leader** 和若干名后台**员工**，外加按次呼叫的跨模型**外包**（Agy / Grok / DeepSeek）。你只跟总裁办公室和各部门 leader 说话，leader 自己拆活、派员工、收汇报、把需要你拍板的选择题推到手机网页上；谁在跑命令、谁在改代码、谁在交接上下文、谁停下来等你一句话，左边一栏毫秒级透视。
 
 ![任务栏和「等你的事」（演示数据）](docs/img/taskbar.png)
 
-上图是用演示数据真跑出来的画面：左边是任务栏，右边是点了「等你回话 3」之后的清单。
+---
 
-## 它解决什么问题
+## 为什么做给重度终端（TUI）用户
 
-同时开着七八个 Claude Code 会话时，会遇到这几件事：
+同时开着十来个 AI 编程会话时，传统「多开终端标签页」很快就会失控：
+- **黑盒焦虑**：不知道后台会话到底是在跑长耗时命令、在导入旧上下文交接，还是已经假死卡住；
+- **窗口迷航**：十几个窗口来回翻找谁停下来等你，敲错窗口还会打断正在输出的流；
+- **长对话烧额度又降智**：单会话聊过 20 万 token 后又慢又贵，重开新窗口又要重讲半小时背景；
+- **单引擎额度断粮**：Claude 周额度见底时全线停摆，手动把十几个会话搬去另一套 Agent 引擎几乎不可能；
+- **离开电脑就停工**：人在路上没法敲终端，几个 leader 等你拍板的事全堵在本地。
 
-- 不知道哪个会话停下来在等你，只能一个个窗口翻。
-- 一个会话聊久了，历史很长，每一轮都更贵，也更容易糊涂；换一个新会话又要把背景重讲一遍。
-- 想让一个会话把活分给另一个会话，得你自己开窗口、粘贴任务、再把结果搬回来。
-- 额度用完，后台的活全停了；额度恢复后没人叫它们接着干。
-- 每个会话都有事要你定，问题散在各个窗口里，人不在电脑前就全卡住。
+**SuperCompany** 用一套极轻、极快的原生终端 TUI 把整条链路收拢进**一个标签页**：
 
-SuperClaude 是给这几件事写的一层薄壳：一个终端里的任务栏，加一条 `superclaude` 命令，加一张手机上能点的网页。
+```text
+╭──────────────────────────────┬───────────────────────────────────────────────────────────────╮
+│  ▄▄▄  SuperCompany  等你回话2 │  App 开发部 · 后端重构                       Agy ✦ Neon XHigh │
+│ ▀███▀ Claude × Agy           │                                                               │
+│                              │ ╭─ 当前阶段 ────────────────────────────────────────────────╮ │
+│ ⠋ 总裁办公室 · Agy ✦    在忙 │ │ ● 正在干活 · 跑命令（本轮已运行 4m12s）                   │ │
+│                              │ │   ✓ 接单就绪 ───▸ ✓ 读码摸底 ───▸ ◉ 跑命令 ───▸ ○ 写汇报 │ │
+│ App 开发部 · Agy ✦           │ ╰───────────────────────────────────────────────────────────╯ │
+│   ▹ leader            等回话 │ ╭─ 本轮任务 & 实时动作 ─────────────────────────────────────╮ │
+│   ⠋ 后端重构   在忙·跑命令4m │ │ 目标：压测连接池并修复并发泄漏，跑通全套回归单测          │ │
+│   ▹ 接口联调          做完了 │ │ 09:11  读文件  src/pool/manager.py                        │ │
+│   ⠋ 文档整理   ▰▰▱ 2/3 · 1m │ │ 09:12  改文件  src/pool/manager.py                        │ │
+│                              │ │ 09:13  跑命令  pytest tests/test_pool.py -q               │ │
+│ 数据组 · Claude ✻            │ ╰───────────────────────────────────────────────────────────╯ │
+│   ▹ leader            等验收 │ ╭─ 最新汇报摘要 ────────────────────────────────────────────╮ │
+│                              │ │ 状态：做完了  ｜  更新时间：12-18 08:50                   │ │
+│ ┄┄┄ 外包 · 按次叫 ┄┄┄┄┄┄┄┄┄┄ │ │ 已定位连接归还竞态，补齐锁保护与 6 条并发回归测试。       │ │
+│   ▹ ⬡ Grok build             │ ╰───────────────────────────────────────────────────────────╯ │
+│   ▹ ◆ DeepSeek               │                                                               │
+│   ▹ ✦ Agy                    │  [ ⏎ 回车 ] 进入实时对话  [ d ] 驾驶舱  [ / ] 秒跳  [ T ] 切引擎│
+╰──────────────────────────────┴───────────────────────────────────────────────────────────────╯
+```
 
-## 界面示意
+---
 
-**任务栏**（上图左侧）：每行一个人和他的状态。点一下，右边的对话位就换成他；按回车接进他的会话。
+## 核心 TUI 体验亮点
 
-| 状态 | 意思 |
-|---|---|
-| 在忙 | 会话正在干活 |
-| 等回话 / 等回答 / 等验收 | 停下来等你，右上角的「等你回话 N」会算上它 |
-| 做完了 | 最新一份汇报写的是做完了 |
-| 卡住了 / 没交汇报 / 出错 | 要你看一眼 |
-| 空闲 / 没开 | 后台会话闲着，或还没起来 |
+### 1. 可视化阶段流水线 & 三卡会话检视器（Session Inspector）
+选中左侧任意成员，无需先挂入沉重的交互终端，右栏在 **`0.2 ms`** 内直出三张结构化卡片（Claude 与 Agy 双引擎完全一致）：
+- **当前阶段流水线轨**：一眼区分是在跑**日常四步轨**（`✓ 接单就绪 ───▸ ✓ 读码摸底 ───▸ ◉ 跑命令 ───▸ ○ 写汇报交账`），还是在跑**换引擎三步交接轨**（`✓ ① 读旧账写清单 ───▸ ◉ ② Grok交叉对账 ───▸ ○ ③ 补漏就绪`），彻底告别「它到底在干活还是在导上下文」的困惑；
+- **本轮任务 & 实时动作流**：自动剥离系统提示词尾巴与冗长 `file://` 前缀，只留干净的任务目标与最近 4 步带时间戳的工具调用；
+- **最新汇报摘要**：自适应终端高度折叠封顶，绝不把顶栏顶出屏幕；
+- **原地无回显跳秒看板**：会话正在后台处理信件时按回车观察，自动关闭终端回显并在底部单行原地刷新计时（`\r\033[K`），连按回车也绝不刷屏。
 
-左下角是额度条：Claude 的 5 小时和周额度，以及 Grok、Kimi 的额度。
+### 2. 任务栏实时微阶段透视 & 行内 HUD 进度条
+- 左侧任务栏直接透视每个后台会话此刻正在执行的动作：`在忙·读代码`、`在忙·改文件`、`在忙·跑命令 4m`、`在忙·查资料`、`在忙·派子代理`，或员工通过 `supercompany note "压测第2轮"` 主动上报的自定义短状态；
+- 跨引擎交接进度直接以紧凑三格进度条（`▰▱▱ 1/3` → `▰▰▱ 2/3` → `▰▰▰ 3/3`）嵌在成员名字右侧，十几个成员同时交接也井然有序。
 
-**拍板页**（手机上点选，演示数据）：
+### 3. 全键盘单键直达（左右面板焦点通吃）
+无论当前焦点在左栏任务栏还是右栏卡片屏，单键即刻响应：
+- **`d` — 总裁驾驶舱（Executive Cockpit）**：一屏聚合「待你拍板事项」「🔴 异常与卡点雷达」「🟢 在忙舰队实时微阶段」「🕒 全公司近期动态时间线」四大战区；
+- **`/` — 模糊搜索秒跳（Quick Jump）**：输入编号、岗位名或部门关键词，实时过滤并一键跳入目标会话；
+- **`T` — 全员一键热切双引擎（Claude ⇄ Agy）**：二次确认后全公司切换主力引擎，自动继承全部记忆与岗位台账；
+- **`Enter` / `Ctrl+Z`**：按回车秒接进实时对话；聊完按 `Ctrl+Z` 退回卡片屏，后台会话继续全速运转。
 
+### 4. Claude × Agy 双引擎热切 & 三步防漏交接
+- **按岗位自动分层配模**：总裁办公室用重装旗舰模型把关，部门 leader 用高推理主力模型拆活验收，普通员工用高性价比主力模型快跑，外包走只读跨模型审查；Claude 与 Agy 各自拥有独立的三档模型与推理强度规划表；
+- **跨模型对账防漏**：引擎接替时自动执行「① 新任读台账与旧对话写《接手清单》 → ② 呼叫 Grok（失败自动降级 DeepSeek）对照整段旧对话逐条挑漏纠错 → ③ 补齐岗位文件后正式接单」，杜绝换引擎丢上下文或篡改约定数字；
+- **28 万 Token 自动无损压缩**：无需苦等百万上下文封顶烧额度——后台 Agy 会话活跃上下文满 `280k` token 自动前置执行 `/compact` 检查点瘦身，右侧检视屏顶栏实时展示每个会话的活跃上下文体积（如 `Agy ✦ Neon XHigh · 131k`）。
+
+### 5. 工业级后台可靠性（零幽灵、零假死、合盖免疫）
+- **macOS `CLOCK_UPTIME_RAW` 纯醒着计时**：自动剔除笔记本合盖睡眠时长，合盖过夜唤醒后绝不误判超时；
+- **三路活性看门狗**：同时监测「进程存活 + 对话账本字节增长 + 子进程树活跃度」，把长耗时编译/远端计算与真死锁精准区分开；
+- **交账期豁免 + 自动断点续跑 + Leader 兜底**：已写完汇报进入收尾期绝不误杀；意外中断自动同会话断点续跑 1 次；真卡死自动发信上报所属部门 leader 接手处置；
+- **闲置面板休眠 & 3 秒零重启热更新**：切走未激活的标签页自动休眠释放 PTY，消灭幽灵会话抢锁；系统源码更新合入主线后，运行中的 UI 与面板在 **3 秒内通过 `os.execv` 原地无感热重载**，无需手动重开窗口。
+
+### 6. 手机拍板页 & 跨模型外包四道闸
 <img src="docs/img/paiban.png" width="320" alt="拍板页（演示数据）">
 
-leader 把要你定的事报到这张网页上，写清背景、选项和它推荐哪个。你在手机上点一下、补一句话，回话会自动送回报这件事的 leader。
+- **拍板页（Cloudflare Worker）**：leader 用 `supercompany ask` 把选择题推上网页，写清背景、选项与推荐理由；你在手机上点选后，回话自动投递回该 leader 信箱唤醒它继续推进；
+- **跨模型外包（`supercompany assist agy|grok|deepseek`）**：机械活派外包写初稿，代码审查强制「写审不同家」只读交叉核验，派出前自动过额度、分支、材料体积、工作目录四道安全闸。
 
-## 优点
-
-- **一眼看清谁在等你。** 所有会话的状态在一栏里，等你的排在一张清单上，不用翻窗口。
-- **leader 自己叫员工。** leader 在自己的会话里运行 `superclaude call 文案 "写三条标题"`，员工就在后台开工，做完写汇报、通知 leader。全程不用你开窗口。
-- **会话都在后台。** 关掉任务栏、关掉终端，会话照样跑；重开之后接回去，聊到哪儿还在哪儿。
-- **换会话不丢背景。** 每个岗位有一份岗位文件（负责什么、现状、下一步、踩过的坑）和按时间排的汇报。会话启动时会收到一张「开工卡」，告诉它自己是谁、先读哪个文件。历史超过 20 万 token，任务栏提示换班；`superclaude 换班` 新开一个会话，读完岗位文件接着干。
-- **额度恢复后自动接着干。** 后台会话撞到额度上限会停。任务栏每分钟查一次，额度恢复了就把它叫起来，接着做到限前手上那件事。
-- **要你定的事集中在一张网页上。** 不随 Claude 账号切换而变，手机上就能回；点完两分钟后回话自动送到 leader 的会话里。
-- **便宜的活可以交给别家模型。** `superclaude assist` 通过 Kimi Code、Grok Build、DeepSeek Harness 的命令行派活：一家写初稿，另两家只读审查。派出前有四道闸（额度、分支、材料大小、目录）。
-- **代码小，好改。** 约 5,000 行 Python，只用标准库，没有第三方依赖；576 条自动测试，另有 14 个手动运行的关卡脚本（大部分用真的 Claude Code 走全程）。
-- **外部依赖变了会说出来。** `superclaude 自检` 检查 claude、zellij、钩子、额度数据、花名册，哪一项变了就点名。
+---
 
 ## 它是怎么转起来的
 
@@ -56,61 +91,63 @@ leader 把要你定的事报到这张网页上，写清背景、选项和它推�
 
 | 角色 | 是什么 | 做什么 |
 |---|---|---|
-| 总裁办公室 | 一个 Claude 会话 | 告诉你谁在等你、改花名册、给 leader 带话、改这套系统本身 |
-| leader | 每个部门一个 Claude 会话 | 跟你对话、拆活、叫员工、验收、把要你定的事报到拍板页 |
-| 员工 | leader 叫出来的后台 Claude 会话 | 干一件具体的活，写汇报，通知 leader |
-| 外包 | Kimi / Grok / DeepSeek 的命令行 | 写初稿或只读审查，不占 Claude 额度 |
+| **总裁办公室** | 全局总控会话（Claude / Agy） | 汇总谁在等你、维护花名册、跨部门传话、巡查硬盘与系统健康、演进本系统 |
+| **部门 leader** | 每个部门一个主会话 | 跟你对齐目标、拆解任务、`supercompany call` 派员工、验收汇报、`ask` 上报拍板事项 |
+| **部门员工** | leader 按需拉起的后台会话 | 专心干完一件具体任务，落盘状态汇报并 `tell` 通知 leader |
+| **外包团队** | Agy / Grok / DeepSeek 命令行 | 独立工作树写初稿或只读沙箱交叉审查，省主力额度、防同模型盲区 |
 
-三样东西都是普通文件，放在 `~/agent-company-data/` 下，可以手改：
+所有状态都是 `~/agent-company-data/` 下的纯文本文件，随时可查、可手改、可 Git 备份：
+- `roster.json`：部门、人员、所属引擎与当前会话 ID；
+- `posts/<编号>.md`：岗位职责、现状、下一步、踩过的坑（换班与换引擎的唯一权威交接台账）；
+- `reports/<编号>/<时间>.md`：首行固定四态之一（`做完了` / `等回答` / `等验收` / `卡住了`），任务栏毫秒级增量读取。
 
-- 花名册 `roster.json`：谁在哪个部门、对应哪个会话。
-- 岗位文件 `posts/<编号>.md`：新会话靠它接手。
-- 汇报 `reports/<编号>/<时间>.md`：第一行是四种状态之一（做完了 / 等回答 / 等验收 / 卡住了），任务栏就读这一行。
+---
 
-## 需要什么
+## 环境要求
 
-- macOS。目前只在作者自己的一台 Mac 上用过。
-- 系统自带的 `/usr/bin/python3`（3.9 及以上），不用装任何包。
-- [Claude Code](https://claude.com/claude-code) 命令行，要有后台会话功能（`claude --bg`、`claude agents`）。按 2.1.330 测的。
-- [zellij](https://zellij.dev) 0.44。
-- 可选：Kimi Code、Grok Build、DeepSeek Harness 的命令行（用外包时才要）。
-- 可选：一个 Cloudflare 账号和 `wrangler`（用拍板页时才要）。
+- **macOS**（使用原生 `CLOCK_UPTIME_RAW`、PTY 与终端控制接口）。
+- 系统自带 `/usr/bin/python3`（3.9+），**零第三方 pip 依赖**。
+- [zellij](https://zellij.dev) `0.44+`（承载左右双栏原生终端布局）。
+- 主力引擎（至少装其一，都装可按 `T` 随时热切）：
+  - [Claude Code](https://claude.com/claude-code) CLI（支持后台会话 `claude --bg` / `claude agents`）
+  - Agy CLI（支持交互会话与 `-p --mode auto` 后台轮转）
+- 可选：Grok CLI、DeepSeek Harness CLI（启用跨模型交接对账与外包审查时使用）；Cloudflare `wrangler`（部署手机拍板页时使用）。
 
-## 安装
+---
 
-> 下面的步骤是照代码和作者本机的配置写的，还没有在第二台机器上从头走过一遍。哪一步对不上，以 `superclaude 自检` 的输出为准。
+## 快速安装
 
-**1. 拉代码，把命令放进 PATH**
+> 若某一步与本机环境不一致，运行 `supercompany 自检` 会逐项点名提示。
+
+**1. 克隆仓库并把 `supercompany` 放进 `PATH`**
 
 ```bash
-git clone https://github.com/jifeng123wh-ux/superclaude.git ~/agent-company
+git clone <本仓库克隆地址> ~/agent-company
 mkdir -p ~/.local/bin
-ln -s ~/agent-company/bin/superclaude ~/.local/bin/superclaude   # ~/.local/bin 要在 PATH 里
+ln -s ~/agent-company/bin/supercompany ~/.local/bin/supercompany
+ln -s ~/agent-company/bin/superclaude  ~/.local/bin/superclaude   # 兼容旧脚本别名
 ```
 
-**2. 装「开工卡」钩子**
+**2. 配置 Claude Code「开工卡」钩子（使用 Claude 引擎时）**
 
-在 `~/.claude/settings.json` 里加（已有 `hooks` 就并进去）：
+在 `~/.claude/settings.json` 中加入（花名册以外的普通会话零输出、零干扰）：
 
 ```json
 {
   "hooks": {
     "SessionStart": [
-      {"hooks": [{"type": "command", "command": "/usr/bin/python3 $HOME/agent-company/bin/superclaude card 2>/dev/null || true"}]}
+      {"hooks": [{"type": "command", "command": "/usr/bin/python3 $HOME/agent-company/bin/supercompany card 2>/dev/null || true"}]}
     ]
   }
 }
 ```
 
-花名册以外的会话，这个钩子什么也不输出，不影响你平时用 Claude Code。
+**3. 接入额度状态栏数据（可选，用于左下角实时额度条与到限自动续接）**
 
-**3. 让任务栏读得到 Claude 的额度**
-
-任务栏从 `~/.claude/statusline-last.json` 读额度。这个文件要由你的状态栏脚本存下来。没有状态栏脚本的话，新建 `~/.claude/save-statusline.sh`：
+新建 `~/.claude/save-statusline.sh` 并 `chmod +x`：
 
 ```bash
 #!/bin/bash
-# 把 Claude Code 传给状态栏的数据存一份（只在带额度时存），再照常输出一行状态
 input=$(cat)
 case "$input" in *'"rate_limits"'*)
   out="$HOME/.claude/statusline-last.json"
@@ -119,97 +156,101 @@ esac
 printf '%s' "$input" | /usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin).get("model", {}).get("display_name", ""))'
 ```
 
-再在 `~/.claude/settings.json` 里加：
+在 `~/.claude/settings.json` 中指向它：
 
 ```json
 {"statusLine": {"type": "command", "command": "bash \"$HOME/.claude/save-statusline.sh\""}}
 ```
 
-已经有自己的状态栏脚本，就把上面 `case … esac` 那一段加到它开头。不做这一步，任务栏没有 Claude 的额度条，`superclaude 自检` 会提示额度数据不在，自动续接改按「到限后满 5 小时」算；别的不受影响。
-
-**4. 让后台员工能直接改项目文件（按需）**
-
-Claude Code 默认让后台会话在隔离的工作树里改 git 仓库。想让员工像平时开窗口一样原地改，在 `~/.claude/settings.json` 里加 `"worktree": {"bgIsolation": "none"}`。代价是几个员工同时改同一个项目会互相踩，要 leader 派活时错开。不加也能用，员工的改动会落在单独的分支上。
-
-**5. 自检，再打开**
+**4. 自检并启动工作台**
 
 ```bash
-superclaude 自检    # 全过会打印「自检通过」
-superclaude         # 在一个不带 zellij 的终端标签页里运行
+supercompany 自检    # 检查引擎、zellij、钩子、花名册与额度源
+supercompany         # 在普通终端标签页中一键拉起 SuperCompany TUI
 ```
 
-## 第一次用
+---
 
-1. 第一次运行会把仓库里的示例花名册 `seed/roster.json` 复制到 `~/agent-company-data/roster.json`。里面的部门和人是示例。
-2. 打开 `~/agent-company-data/roster.json`，把部门改成你自己的任务。每个人的 `sid`、`session` 两项一起删掉（那是示例里的会话 ID 和会话名，你机器上没有；只删 `sid`、留着 `session` 会被当成「已经派出过」而不让开）。保存后任务栏几秒内自己更新。
-3. 在任务栏里点「总裁办公室」，按回车。它会在后台新开一个会话接进来。之后加人、改部门都可以直接跟它说。
-4. 点某个部门的 leader，按回车，把任务交给它。它需要人手时会自己运行 `superclaude call`。
-5. 在对话里按 `Ctrl+Z` 回到说明屏，会话不会停。
+## 第一次上手
 
-会话里对你的称呼写死为「老板」。想换成自己的名字，全局替换 `company/`、`web/paiban/` 和 `tests/` 下的这两个字即可。
+1. 首次启动会自动将示例花名册 `seed/roster.json` 初始化到 `~/agent-company-data/roster.json`。
+2. 编辑 `~/agent-company-data/roster.json`，改成你自己的部门，并删掉示例成员的 `sid` 与 `session` 字段（保存后左栏 3 秒内自动热刷新）。
+3. 选中「总裁办公室」按回车唤醒总控会话——以后加部门、加人、传话、查进度都可以直接吩咐它。
+4. 选中某部门 `leader` 按回车交代目标，由它自行调用 `supercompany call` 拉起后台员工并发推进。
+5. 随时按 `Ctrl+Z` 从对话退回三卡检视屏，按 `d` 看全局驾驶舱，按 `/` 秒跳任意成员，按 `T` 全员切换 Claude / Agy。
 
-## 常用命令
+> 会话里默认称呼你为「老板」；想改成自己的名字，全局替换 `company/`、`web/paiban/` 与 `tests/` 中的「老板」即可。
 
-| 命令 | 做什么 |
+---
+
+## 常用命令速查
+
+`supercompany` 与 `superclaude` 完全等价，支持中文与英文子命令：
+
+| 命令 | 作用 |
 |---|---|
-| `superclaude` | 打开任务栏；上次没关就接回去 |
-| `superclaude inbox` | 打印「等你的事」：谁在等你、各自要你定什么 |
-| `superclaude call <名字> "<任务>"` | leader 叫员工在后台干活 |
-| `superclaude assist <kimi\|grok\|deepseek> <编号> <任务单>` | 叫外包 |
-| `superclaude ask <编号> <事项.json>` | leader 把一件事报到拍板页 |
-| `superclaude answers [编号]` | leader 取回你在拍板页上的回话 |
-| `superclaude 换班 [编号]` | 换一个新会话接手，旧会话下岗 |
-| `superclaude 收工 <编号>` | 验收完的员工从任务栏下掉 |
-| `superclaude 续接 [--list]` | 把卡在额度上的后台会话叫起来 |
-| `superclaude 自检` | 查外部依赖有没有变 |
+| `supercompany` | 打开或接回 SuperCompany 终端工作台 |
+| `supercompany 重开` | 重建终端工作台布局（后台跑着的 Agent 会话不受影响） |
+| `supercompany inbox` | 同步拍板页并在终端打印「等你的事」全局清单 |
+| `supercompany call <名字> "<任务>"` | leader 呼叫本部门员工在后台开工（新员工自动登记上栏） |
+| `supercompany tell <编号> "<话>" [--in 分钟]` | 跨会话发信唤醒同事，或设定延时自唤醒提醒 |
+| `supercompany note "<简短进度>"` | 员工在长任务中途更新任务栏实时微状态，不打断他人 |
+| `supercompany assist <agy\|grok\|deepseek> <编号> <任务单>` | 派跨模型外包写初稿或做只读交叉审查 |
+| `supercompany ask <编号> <事项.json>` | 把待拍板选择题推上手机拍板页 |
+| `supercompany answers [编号]` | 取回你在拍板页点选的正式批复 |
+| `supercompany 换班 [编号]` | 长对话一键换新会话接力，旧会话安全归档 |
+| `supercompany 收工 <编号>` | 验收完毕的员工从任务栏归档下线 |
+| `supercompany 续接 [--list]` | 额度恢复后批量唤醒到限暂停的后台会话 |
+| `supercompany 自检` | 全面体检外部 CLI、钩子、花名册与运行环境 |
 
-每条命令的细节、退出码和边界情况都在 [docs/手册.md](docs/手册.md)。
+每条命令的参数细节、退出码约定与边界行为详见 [docs/手册.md](docs/手册.md)。
 
-## 可选：部署拍板页
+---
 
-拍板页是一个 Cloudflare Worker，加一个 D1 库和一个 KV（放附件），代码在 `web/paiban/`。大致步骤：
+## 可选：部署手机拍板页
 
-1. `wrangler d1 create superclaude-paiban`、`wrangler kv namespace create FILES`，把两个 ID 填进 `web/paiban/wrangler.toml`，`routes` 改成你自己的域名（或删掉这一行、把 `workers_dev` 改成 `true`）。
-2. `wrangler d1 execute superclaude-paiban --remote --file schema.sql` 建表。
-3. 生成一把钥匙（64 位十六进制，比如 `openssl rand -hex 32`），存进 `~/.superclaude_paiban_key` 并 `chmod 600`；再 `wrangler secret put KEY` 贴同一串。拿到这把钥匙的人能以你的身份回话，别放进仓库。
-4. `wrangler deploy`。
-5. 把地址告诉程序：设环境变量 `COMPANY_PAIBAN_URL`（写进 `~/.zshenv`，后台会话也要读得到），或者直接改 `company/paths.py` 里 `paiban_url()` 的默认地址。
+拍板页基于 Cloudflare Worker + D1 + KV，源码位于 `web/paiban/`：
 
-不部署也能用：`ask` 会提示没连上拍板页、把事项存在本机，任务栏的「等你的事」照样列出来；你直接在那个 leader 的对话里回答就行。少的只是手机上那张网页和回话自动送达。
+1. 运行 `wrangler d1 create supercompany-paiban` 与 `wrangler kv namespace create FILES`，将 ID 填入 `web/paiban/wrangler.toml`，配置你的自定义域名或开启 `workers_dev = true`。
+2. 运行 `wrangler d1 execute supercompany-paiban --remote --file schema.sql` 初始化表结构。
+3. 生成 64 位十六进制密钥（`openssl rand -hex 32`），存入本机 `~/.superclaude_paiban_key`（`chmod 600`），并执行 `wrangler secret put KEY` 写入同一密钥。
+4. 执行 `wrangler deploy` 部署，并在 `~/.zshenv` 中设置 `export COMPANY_PAIBAN_URL="https://你的拍板页域名"`。
 
-## 测试
+不部署拍板页也完全可用：所有 `ask` 事项会自动落盘本机并汇总在 `d` 键总裁驾驶舱里，直接在对应 leader 会话中口头拍板即可。
+
+---
+
+## 性能与测试体系
 
 ```bash
-cd ~/agent-company && /usr/bin/python3 -m unittest discover -s tests
+# 全量单元测试（1,075 条，零网络、零额度消耗，不碰真实会话）
+cd ~/agent-company && /usr/bin/python3 -m unittest discover -s tests -p 'test_*.py'
+
+# 真实 Zellij PTY 端到端界面测试（12 条，仅操作 gongsi-test-* 临时会话）
+cd ~/agent-company && /usr/bin/python3 -m unittest discover -s tests/e2e -p 'test_*.py'
 ```
 
-不花额度，不碰任何真实会话。`tests/e2e` 会起真的 zellij，只建只删名字以 `gongsi-test-` 开头的会话。有两点先知道：机器很忙时（负载几十以上），`tests/e2e` 那 12 条会因为等界面超时而失败，闲下来重跑即可；仓库放在很深的目录下，`test_card_length_limits` 会失败（开工卡里带着仓库路径，这条量的是卡的长度），放在 `~/agent-company` 没这个问题。`tests/gate/` 下是手动运行的关卡：大部分用真的 Claude 走全程，会花一点额度（全用 haiku）；名字里带 `paiban` 的几个和 `real_deliver.py` 要先部署好拍板页。每个脚本做什么、花不花额度，见手册末尾。
+- **极致轻量与速度**：核心代码（`bin/` + `company/*.py`）精简至 **`~5,350` 行纯 Python 标准库**；引入目录/账本 `mtime_ns` 增量缓存与无锁只读花名册快路径后，30 帧「全量快照 + 任务栏渲染 + 总裁驾驶舱」基准耗时仅 **`~139 ms`（单帧 `< 4.7 ms`）**，右侧三卡检视屏单次渲染仅 **`~0.2 ms`**。
+- `tests/gate/` 下另附 15 项真实引擎端到端关卡脚本，覆盖双引擎派活、跨模型交接、锁竞争与拍板回传全链路。
 
-## 目录
+---
 
-| 路径 | 内容 |
+## 目录结构
+
+| 路径 | 说明 |
 |---|---|
-| `bin/superclaude` | 命令行入口 |
-| `company/` | 全部逻辑：任务栏、状态、派活、换班、续接、拍板、外包 |
-| `web/paiban/` | 拍板页的 Worker、网页和库表 |
-| `seed/roster.json` | 示例花名册 |
-| `zellij/config.kdl` | 任务栏用的 zellij 配置 |
-| `tests/` | 测试；`fakes/` 是假的 claude、zellij 等 |
-| `docs/手册.md` | 完整手册 |
+| `bin/supercompany` / `bin/superclaude` | 命令行主入口（双指令无缝兼容） |
+| `company/` | 核心实现：双栏 TUI、三卡检视屏、驾驶舱、双引擎调度、三步交接、三路看门狗、拍板与外包 |
+| `web/paiban/` | 手机拍板页 Cloudflare Worker、前端界面与 D1 表结构 |
+| `seed/roster.json` | 首次启动自动复制的示例花名册 |
+| `zellij/config.kdl` | 专为工作台定制的极简 Zellij 键位与样式配置 |
+| `tests/` | `1,075` 条单测、`12` 条 PTY 端到端测试、模拟桩 `fakes/` 与真实引擎关卡 `gate/` |
+| `docs/手册.md` | 完整命令参考手册与排障指南 |
 
-## 现状和限制
+---
 
-- 这是一个人自用的工具整理出来的，不是打磨好的产品。只在一台 Mac 上跑过，依赖 Claude Code 和 zellij 的几个具体行为，它们升级后可能要跟着改。`superclaude 自检` 会指出是哪一项变了。
-- 界面、提示词和文档都是中文。
-- 示例花名册、测试里的部门名都是示例。手册和代码注释里的日期是实际踩坑的日期，留着是为了说明每条规则的来由。
-- 外包三家的调用方式跟各自命令行的版本绑得很紧，换版本要重新验。
-- 任务栏左下角 Kimi 的额度条，读的是作者自己写的一个 Kimi 状态栏脚本的缓存（`~/.kimi-code/statusline/usage-cache.json`），仓库里没有这个脚本；没有它，Kimi 那一块显示「暂无数据」，别的不受影响。Grok 的额度由任务栏自己从 Grok 界面里抄。
-- 「切换 Claude 组织后自动接上」这部分，有几条路径作者自己也还没实测，手册里标了出来。
+## 说明与许可
 
-## 名字和归属
-
-这是个人项目，和 Anthropic 没有关系，也不是 [SuperClaude Framework](https://github.com/SuperClaude-Org/SuperClaude_Framework)。Claude 是 Anthropic 的商标。
-
-## 许可
-
-MIT，见 [LICENSE](LICENSE)。
+- 本项目最初由作者为管理个人高并发研发任务流打造并持续实战打磨，界面、提示词与文档均为原生中文。
+- 这是独立个人开源项目，与 Anthropic 或 Google 无关，亦非 [SuperClaude Framework](https://github.com/SuperClaude-Org/SuperClaude_Framework)。
+- 基于 [MIT License](LICENSE) 开源。

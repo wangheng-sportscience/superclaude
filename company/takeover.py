@@ -1,9 +1,5 @@
-"""第三期：一键接替（superclaude 接替 agy|claude [--model <id>] [--only <部门>…] [--all] [--dry-run]）。"""
-import fcntl, json, os, re, sys, time
-from pathlib import Path
-from typing import Optional
-from . import agy, agyrun, ext, mail, paths, render, resume, roster, status
-HEARTBEAT_MAX_AGE, RUNNING_MAX_AGE = 120, 120
+"""第三期：一键接替（superclaude 接替 agy|claude [--model <id>] [--only <部门>…] [--all] [--dry-run]）。"""; import fcntl, json, os, re, sys, time; from pathlib import Path; from typing import Optional
+from . import agy, agyrun, ext, mail, paths, render, resume, roster, status; HEARTBEAT_MAX_AGE, RUNNING_MAX_AGE = 120, 120
 def result_file() -> Path: return paths.cache_dir() / 'takeover-result.json'
 def running_file() -> Path: return paths.cache_dir() / 'takeover-running.json'
 def summarize_for_notice(code: int, msg: str) -> str:
@@ -33,8 +29,7 @@ def start_async(target: str, force: bool = False) -> str:
             except OSError: return 'running'
             st = running_state(now)
             if st == 'running' or (st == 'maybe' and not force): return st
-            mark.write_text(json.dumps({'at': now, 'pid': os.getpid()}), encoding='utf-8')
-            pid = ext.start_detached([sys.executable, str(paths.repo() / 'bin' / 'superclaude'), '接替', target, '--notify-tui'])
+            mark.write_text(json.dumps({'at': now, 'pid': os.getpid()}), encoding='utf-8'); pid = ext.start_detached([sys.executable, str(paths.repo() / 'bin' / 'superclaude'), '接替', target, '--notify-tui'])
             if not pid:
                 try: mark.unlink()
                 except OSError: mark.write_text('', encoding='utf-8')
@@ -59,8 +54,7 @@ def parse_args(args: list) -> dict:
         else: raise ValueError('不认识的参数：%s' % a)
     return {'target': target, 'model': model, 'only': only, 'force_bg': force_bg, 'dry_run': dry_run}
 def taskbar_alive(now: Optional[float] = None) -> bool:
-    now = time.time() if now is None else float(now)
-    return paths.try_or(lambda: 0 <= now - (paths.cache_dir() / 'tui-heartbeat').stat().st_mtime <= HEARTBEAT_MAX_AGE, False, OSError)
+    now = time.time() if now is None else float(now); return paths.try_or(lambda: 0 <= now - (paths.cache_dir() / 'tui-heartbeat').stat().st_mtime <= HEARTBEAT_MAX_AGE, False, OSError)
 def agy_model_quota(model_override: Optional[str], now: float) -> tuple:
     try:
         use_model = model_override or agy.default_model()
@@ -91,8 +85,7 @@ def _preflight_agy(model_override: Optional[str], now: float, dry_run: bool = Fa
                 if pm and pm != use_model and pm not in planned_set: planned_set.append(pm)
             for pm in planned_set:
                 _, pm_probs, pm_has = agy_model_quota(pm, now)
-                if not dry_run and not pm_probs and not pm_has and not refreshed and agy.refresh_usage(now=now):
-                    refreshed = True; _, pm_probs, pm_has = agy_model_quota(pm, now)
+                if not dry_run and not pm_probs and not pm_has and not refreshed and agy.refresh_usage(now=now): refreshed = True; _, pm_probs, pm_has = agy_model_quota(pm, now)
                 for pr in pm_probs:
                     if pr not in problems: problems.append(pr)
                 if not pm_probs and not pm_has:
@@ -111,8 +104,7 @@ def _plan_person(p: dict, target: str, by_sid, force_bg: bool, doc: dict) -> tup
     if want == 'Agy':
         sid = p.get('sid')
         if not sid: return 'switch', '还没有会话（直接按 Agy 建交接信）'
-        s_map = by_sid if isinstance(by_sid, dict) else status._parse(by_sid)['by_sid']; why = agyrun.claude_switch_blocker(p, s_map.get(sid) or {}, force_bg=force_bg)
-        return ('defer', why) if why else ('switch', '可立即切换')
+        s_map = by_sid if isinstance(by_sid, dict) else status._parse(by_sid)['by_sid']; why = agyrun.claude_switch_blocker(p, s_map.get(sid) or {}, force_bg=force_bg); return ('defer', why) if why else ('switch', '可立即切换')
     return ('defer', '正在忙') if agyrun.is_busy(p['id']) else ('switch', '可立即切回 Claude')
 def _idle_claude_bg(s: Optional[dict], rows: list, doc: dict) -> Optional[dict]:
     if not s or s.get('engine', 'Claude') != 'Claude' or not s.get('sid') or roster.target_engine(doc, s) != 'Agy': return None
@@ -121,8 +113,7 @@ def _idle_claude_bg(s: Optional[dict], rows: list, doc: dict) -> Optional[dict]:
     return agent if (agent.get('pid') and agent.get('kind') == 'background' and agent.get('id')) else None
 def _plan_idle_claude_staff(staff_list: list, rows: list, doc: dict) -> list: return [s['id'] for s in staff_list if _idle_claude_bg(s, rows, doc)]
 def _stop_idle_claude_staff(staff_list: list, rows: list, doc: dict, force_bg: bool = False) -> list:
-    from . import call, moved
-    planned, stopped = set(_plan_idle_claude_staff(staff_list, rows, doc)), []
+    from . import call, moved; planned, stopped = set(_plan_idle_claude_staff(staff_list, rows, doc)), []
     for s in staff_list:
         if s['id'] not in planned: continue
         try: lock = call._take_lock(s.get('dept', ''), s['name'])
@@ -143,8 +134,7 @@ def run(args: list, now: Optional[float] = None) -> tuple:
     if notify: paths.silent(lambda: write_result(args[0] if args else '', code, msg, now=time.time()))
     return code, msg
 def _tail_line(all_people, doc, target, skipped):
-    pinned = [(p, roster.target_engine(doc, p)) for p in all_people if roster.target_engine(doc, p) != target]
-    pin_tail = ('；钉住没动：' + '、'.join('%s（%s）' % (roster.title(p), eng) for p, eng in pinned)) if pinned else ''
+    pinned = [(p, roster.target_engine(doc, p)) for p in all_people if roster.target_engine(doc, p) != target]; pin_tail = ('；钉住没动：' + '、'.join('%s（%s）' % (roster.title(p), eng) for p, eng in pinned)) if pinned else ''
     return (('这次没换的人：' + '、'.join('%s（%s：%s）' % (roster.title(p), p['id'], w) for p, w in skipped)) if skipped else '全部换完') + pin_tail
 def _run_inner(args: list, now: float) -> tuple:
     try: opts = parse_args(args)

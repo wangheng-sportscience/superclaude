@@ -92,16 +92,18 @@ class TestRender(Case):
         self.assertIn(render.FG['lead'], lead_line)
         self.assertIn(render.ITALIC, lead_line)
         self.assertIn(render.ITALIC, staff_line)
+        self.assertIn(render.ITALIC, render.render_line(by['grok'], 36, None, False))
         self.assertNotIn(render.ITALIC, office)
         self.assertIn(render.FG['console'], office); self.assertIn('\x1b[1m', office)
         self.assertNotIn('\x1b[1m', staff_line)       # 普通人不加粗
         self.assertNotIn(render.FG['lead'], staff_line)
         self.assertNotIn(render.FG['console'], lead_line)
-        # 左侧状态图标：leader 用 ▸、员工用 ▹、总裁办和外包用 ●（在忙时仍用 SPIN）
+        # 左侧状态图标：leader 用 ▸、员工与外包统一用 ▹、仅总裁办用 ●（在忙时仍用 SPIN）
         self.snap['by_sid'] = {}
         idle_by = {r['pid']: r for r in self.rows() if r['kind'] == 'person'}
         self.assertTrue(render.plain(render.render_line(idle_by['app'], 36, None, False)).startswith('   ▸ leader'))
         self.assertTrue(render.plain(render.render_line(idle_by['app-ios'], 36, None, False)).startswith('   ▹ iOS'))
+        self.assertTrue(render.plain(render.render_line(idle_by['grok'], 36, None, False)).startswith('   ▹ ⬢ Grok build'))
         self.assertTrue(render.plain(render.render_line(idle_by['zongkong'], 36, None, False)).startswith(' ● 总裁办公室'))
         for pid in ('app', 'app-ios', 'zongkong'):
             for w in (20, 28, 36):

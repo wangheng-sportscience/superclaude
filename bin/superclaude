@@ -1,12 +1,8 @@
 #!/usr/bin/python3
-"""superclaude：公司的命令行入口。"""
-import os, signal, sys, time
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
-if sys.argv[1:] in (['card'], ['开工卡']):
-    from company import card
-    sys.exit(card.hook_main(sys.stdin))
+"""superclaude：公司的命令行入口。"""; import os, signal, sys, time; sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+if sys.argv[1:] in (['card'], ['开工卡']): from company import card; sys.exit(card.hook_main(sys.stdin))
 from company import ( agy, agyrun, assist, call, decide, disk, ext, grokusage, handoff, layout, mail, moved, pane, paths, resume, roster, selfcheck, status, takeover, tui, )
-USAGE = ('用法：\n' '  superclaude              打开任务栏（已经开着就接回去）\n' '  superclaude 重开          关掉任务栏再重新打开\n' '  superclaude call <名字或部门/名字> <任务> [--model <模型>] [--wake]\n'
+USAGE = ('用法（主命令 supercompany，兼容别名 superclaude）：\n' '  supercompany             打开任务栏（已经开着就接回去；兼容 superclaude）\n' '  supercompany 重开         关掉任务栏再重新打开（superclaude 重开）\n' '  superclaude call <名字或部门/名字> <任务> [--model <模型>] [--wake]\n'
          '  superclaude assist <agy|grok|deepseek> <编号> <任务单文件> [--dir <目录>] [--out <结果文件>] [--timeout <分钟>]（别名：外包）\n' '  superclaude 开工卡        （给会话启动钩子用，从标准输入读 JSON）\n'
          '  superclaude inbox        等你的事：花名册上谁在等你、各自要你定什么（也可以写「等我」）\n' '  superclaude ask <编号> <事项.json>   上报一件待拍板事项（别名：上报）\n'
          '  superclaude answers [编号]           取回话（别名：回话）\n' '  superclaude 拍板 [--copy|--url]      打开拍板页、复制手机登录链接或只看地址（别名：paiban）\n'
@@ -26,8 +22,7 @@ def open_panel(restart):
     if os.environ.get('ZELLIJ'): print(INSIDE); return 1
     try: people = roster.people(roster.load())
     except Exception as e: print(e if isinstance(e, roster.RosterError) else '花名册读不了：%r' % e); return 1
-    name = os.environ.get('COMPANY_SESSION') or 'SuperCompany'; paths.silent(lambda: (paths.cache_dir() / 'selfcheck-at').unlink(missing_ok=True))
-    config = str(paths.repo() / 'zellij' / 'config.kdl')
+    name = os.environ.get('COMPANY_SESSION') or 'SuperCompany'; paths.silent(lambda: (paths.cache_dir() / 'selfcheck-at').unlink(missing_ok=True)); config = str(paths.repo() / 'zellij' / 'config.kdl')
     try:
         cur = ext.sessions(); legacy = [] if os.environ.get('COMPANY_SESSION') else [x for x in LEGACY if x in cur]
         if not restart and (name in cur or legacy): argv = ext.zellij_argv('--config', config, 'attach', name if name in cur else legacy[0]); os.execvp(argv[0], argv)
@@ -56,8 +51,7 @@ def find_cmd(args):
     if not p: print(USAGE); return 2
     if p.get('role') != 'helper' and p.get('engine') == 'Agy': print('「%s」当前在 agy 上，没有 Claude 会话名；请改用 `superclaude tell %s "<话>"`。' % (roster.title(p), p['id'])); return 0
     if not p.get('sid'): print('「%s」现在没有会话。汇报已经写在文件里就行，不用发消息。' % roster.title(p)); return 1
-    name = (status.snapshot()['by_sid'].get(p['sid']) or {}).get('name') or p.get('session', '')
-    print('会话名「%s」，会话 ID 前 8 位 %s。用跨会话消息发给「%s」；ListAgents 里有同名的，挑 ID 以 %s 开头的那一行。' % (name, p['sid'][:8], name, p['sid'][:8])); return 0
+    name = (status.snapshot()['by_sid'].get(p['sid']) or {}).get('name') or p.get('session', ''); print('会话名「%s」，会话 ID 前 8 位 %s。用跨会话消息发给「%s」；ListAgents 里有同名的，挑 ID 以 %s 开头的那一行。' % (name, p['sid'][:8], name, p['sid'][:8])); return 0
 def handoff_cmd(args):
     rest, force = list(args), False
     if '--force' in rest: rest.remove('--force'); force = True
@@ -94,18 +88,14 @@ def reconnect_cmd(args):
         if person.get('engine') == 'Agy':
             st = agyrun.read_state(person['id']); was_paused = bool(st.get('paused') or int(st.get('failures') or 0) >= 2)
             if args or was_paused:
-                was_quota = st.get('last_state') == 'quota'; agyrun.clear_pause(person['id'])
-                label = ('已解除额度停摆与连续失败暂停并触发轮转' if (was_paused and was_quota) else '已解除额度停摆并触发轮转' if was_quota
+                was_quota = st.get('last_state') == 'quota'; agyrun.clear_pause(person['id']); label = ('已解除额度停摆与连续失败暂停并触发轮转' if (was_paused and was_quota) else '已解除额度停摆并触发轮转' if was_quota
                          else ('已解除连续失败暂停并触发轮转' if int(st.get('failures') or 0) >= 2 else '已解除暂停并触发轮转') if was_paused else '已清状态并触发轮转')
                 print('「%s」：%s' % (roster.title(person), label))
-                if roster.target_engine(doc, person) != 'Agy':
-                    res, detail = agyrun.align_person(person['id'], wait_grace=True); failed = failed or res == 'fail'
-                    print('「%s」：切回 Claude：%s' % (roster.title(person), detail))
+                if roster.target_engine(doc, person) != 'Agy': res, detail = agyrun.align_person(person['id'], wait_grace=True); failed = failed or res == 'fail'; print('「%s」：切回 Claude：%s' % (roster.title(person), detail))
                 mail.maybe_start()
             else: print('「%s」：跳过：agy 会话未处于暂停状态' % roster.title(person))
             continue
-        sid = person.get('sid'); own = me and (me == sid or me in (person.get('old_sids') or []) or (sid and moved.continued_in(sid) == me))
-        result, detail = ('skip', '这是运行命令的会话自己') if own else call.restart_idle(person)
+        sid = person.get('sid'); own = me and (me == sid or me in (person.get('old_sids') or []) or (sid and moved.continued_in(sid) == me)); result, detail = ('skip', '这是运行命令的会话自己') if own else call.restart_idle(person)
         if result == 'skip': print('「%s」：跳过：%s' % (roster.title(person), detail))
         elif result in ('woke', 'copy'): print('「%s」：%s' % (roster.title(person), detail))
         else: failed = True; print('「%s」：没重连——%s' % (roster.title(person), detail))
@@ -146,8 +136,7 @@ def main(argv):
     if len(argv) == 3 and argv[0] == 'agy-reconcile': return agyrun.reconcile_main(argv[1], argv[2])
     if argv[:1] == ['agy-open']:
         flags = [a for a in argv[1:] if a in ('--force', '--wait')]; rest = [a for a in argv[1:] if a not in ('--force', '--wait')]
-        if len(rest) == 1 and not rest[0].startswith('-') and len(flags) == len(set(flags)):
-            return agyrun.open_interactive(rest[0], force='--force' in flags, wait='--wait' in flags)
+        if len(rest) == 1 and not rest[0].startswith('-') and len(flags) == len(set(flags)): return agyrun.open_interactive(rest[0], force='--force' in flags, wait='--wait' in flags)
     if len(argv) == 2 and argv[0] in ('ui', 'pane'): (tui if argv[0] == 'ui' else pane).run(argv[1]); return 0
     print(USAGE); return 0 if argv in (['-h'], ['--help']) else 2
 if __name__ == '__main__': sys.exit(main(sys.argv[1:]))

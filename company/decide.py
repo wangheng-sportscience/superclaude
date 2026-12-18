@@ -1,7 +1,4 @@
-"""待拍板事项：本机文件是根，拍板页负责收集老板本人的回话。"""
-import copy, datetime, json, mimetypes, os, re, socket, tempfile, time, urllib.error, urllib.request
-from pathlib import Path
-from . import ext, paths, roster
+"""待拍板事项：本机文件是根，拍板页负责收集老板本人的回话。"""; import copy, datetime, json, mimetypes, os, re, socket, tempfile, time, urllib.error, urllib.request; from pathlib import Path; from . import ext, paths, roster
 MAX_FILE_SIZE, PREVIEW_OVER = 20 * 1024 * 1024, 200 * 1024; QUIET, MAX_TRIES, RECENT = 120, 3, 3 * 86400; SHANGHAI = datetime.timezone(datetime.timedelta(hours=8))
 USER_AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
 ONLINE_FIELDS = ('id', 'pid', 'dept', 'who', 'title', 'context', 'options', 'recommend', 'why', 'waiting', 'files', 'created', 'state', 'delivered', 'withdrawn_why')
@@ -22,8 +19,7 @@ def _http(method, path, body=None, headers=None):
     req_headers.update(headers or {})
     try:
         req = urllib.request.Request(paths.paiban_url() + path, data=data, headers=req_headers, method=method)
-        with urllib.request.urlopen(req, timeout=120 if isinstance(body, bytes) else 30) as resp:
-            st = resp.status if hasattr(resp, 'status') else resp.getcode(); payload = resp.read()
+        with urllib.request.urlopen(req, timeout=120 if isinstance(body, bytes) else 30) as resp: st = resp.status if hasattr(resp, 'status') else resp.getcode(); payload = resp.read()
     except urllib.error.HTTPError as e:
         if e.code in (400, 404, 409, 413):
             why = paths.try_or(lambda: json.loads(e.read().decode('utf-8')).get('error') or '', '', (OSError, ValueError, AttributeError))
@@ -139,37 +135,30 @@ def _validate(data):
         if size > MAX_FILE_SIZE: raise InputError('附件超过 20MB：%s' % name)
         if path.name in basenames: raise InputError('附件原名重复，context 里会分不清：%s' % path.name)
         basenames.add(path.name)
-    return {'title': data['title'], 'context': data.get('context', ''), 'options': options, 'recommend': recommend,
-            'why': data.get('why', ''), 'waiting': data.get('waiting', ''), 'files': fnames, 'n': num}
+    return {'title': data['title'], 'context': data.get('context', ''), 'options': options, 'recommend': recommend, 'why': data.get('why', ''), 'waiting': data.get('waiting', ''), 'files': fnames, 'n': num}
 def _attachments(item_id, context, file_names):
     files = []
     for idx, name in enumerate(file_names, 1):
         orig = Path(name).name; ext_s = re.sub(r'[^A-Za-z0-9]', '', Path(orig).suffix[1:]); new_name = 'f%d%s' % (idx, '.' + ext_s if ext_s else '')
         context = re.sub(r'(!\[[^\]\n]*\]\()' + re.escape(orig) + r'\)', lambda m: m.group(1) + new_name + ')', context)
-        files.append({'name': new_name, 'url': '/f/%s/%s' % (item_id, new_name), 'type': mimetypes.guess_type(new_name)[0] or 'application/octet-stream',
-                      'path': name, 'uploaded': False})
+        files.append({'name': new_name, 'url': '/f/%s/%s' % (item_id, new_name), 'type': mimetypes.guess_type(new_name)[0] or 'application/octet-stream', 'path': name, 'uploaded': False})
     return context, files
 def _new_item(person, spec, number, created):
     item_id = '%s-%d' % (person['id'], number); context, files = _attachments(item_id, spec['context'], spec['files'])
-    return {'id': item_id, 'pid': person['id'], 'dept': person.get('dept') or person.get('name', ''), 'who': person['role'],
-            'title': spec['title'], 'context': context, 'options': spec['options'], 'recommend': spec['recommend'],
-            'why': spec['why'], 'waiting': spec['waiting'], 'files': files, 'created': created,
-            'state': 'open', 'delivered': False, 'withdrawn_why': '', 'pushed': False, 'answer': None, 'answers': []}
-def _public(item):
-    doc = {k: item[k] for k in ONLINE_FIELDS}; doc['files'] = [{k: f[k] for k in ('name', 'url', 'type', 'preview') if k in f} for f in item.get('files', [])]; return doc
+    return {'id': item_id, 'pid': person['id'], 'dept': person.get('dept') or person.get('name', ''), 'who': person['role'], 'title': spec['title'], 'context': context, 'options': spec['options'], 'recommend': spec['recommend'],
+            'why': spec['why'], 'waiting': spec['waiting'], 'files': files, 'created': created, 'state': 'open', 'delivered': False, 'withdrawn_why': '', 'pushed': False, 'answer': None, 'answers': []}
+def _public(item): doc = {k: item[k] for k in ONLINE_FIELDS}; doc['files'] = [{k: f[k] for k in ('name', 'url', 'type', 'preview') if k in f} for f in item.get('files', [])]; return doc
 def _preview(item_id, attachment, content):
     if not attachment['type'].startswith('image/') or len(content) <= PREVIEW_OVER: return
     small = ext.image_preview(attachment['path'])
     if not small or len(small) > len(content) * 3 // 4: return
-    name = attachment['name'].rsplit('.', 1)[0] + '.preview.jpg'; _request('PUT', '/api/files/%s/%s' % (item_id, name), small, {'Content-Type': 'image/jpeg'})
-    attachment['preview'] = '/f/%s/%s' % (item_id, name)
+    name = attachment['name'].rsplit('.', 1)[0] + '.preview.jpg'; _request('PUT', '/api/files/%s/%s' % (item_id, name), small, {'Content-Type': 'image/jpeg'}); attachment['preview'] = '/f/%s/%s' % (item_id, name)
 def _push(item, path):
     for att in item.get('files', []):
         if att.get('uploaded'): continue
         try: content = Path(att['path']).read_bytes()
         except OSError: raise InputError('附件读不了：%s' % att['path']) from None
-        _preview(item['id'], att, content); _request('PUT', '/api/files/%s/%s' % (item['id'], att['name']), content, {'Content-Type': att['type']}); att['uploaded'] = True
-        _write(path, item)
+        _preview(item['id'], att, content); _request('PUT', '/api/files/%s/%s' % (item['id'], att['name']), content, {'Content-Type': att['type']}); att['uploaded'] = True; _write(path, item)
     _request('PUT', '/api/items/' + item['id'], _public(item)); item['pushed'] = True; _write(path, item)
 def _created(now): m = datetime.datetime.now(SHANGHAI) if now is None else datetime.datetime.fromtimestamp(now, SHANGHAI); return m.replace(microsecond=0).isoformat()
 def submit(pid, data, now=None):
@@ -189,8 +178,7 @@ def update(item_id, data):
     for k in ('title', 'options', 'recommend', 'why', 'waiting'): item[k] = spec[k]
     _write(path, item); _push(item, path); return item
 def withdraw(item_id, reason=''):
-    path = _item_path(item_id); item = _read(path); _person(item['pid']); item['state'], item['withdrawn_why'], item['pushed'] = 'withdrawn', reason, False; _write(path, item)
-    _push(item, path); return item
+    path = _item_path(item_id); item = _read(path); _person(item['pid']); item['state'], item['withdrawn_why'], item['pushed'] = 'withdrawn', reason, False; _write(path, item); _push(item, path); return item
 def _try_push(item, path): paths.silent(lambda: _push(item, path), (Rejected, InputError))
 def sync(pairs=None):
     pairs = _items() if pairs is None else pairs
@@ -208,21 +196,16 @@ def sync(pairs=None):
         try:
             if not (cur is None or float(ans['ts']) > float(cur['ts'])): continue
         except (KeyError, TypeError, ValueError): continue
-        item['answer'] = {'choice': ans.get('choice'), 'note': ans.get('note', ''), 'ts': ans['ts']}; item.setdefault('answers', []).append(item['answer'])
-        item['delivered'], item['pushed'] = False, False; item.pop('tries', None)
+        item['answer'] = {'choice': ans.get('choice'), 'note': ans.get('note', ''), 'ts': ans['ts']}; item.setdefault('answers', []).append(item['answer']); item['delivered'], item['pushed'] = False, False; item.pop('tries', None)
         if item.get('state') != 'withdrawn': item['state'] = 'answered'
         _write(path, item); _try_push(item, path)
     return pairs
 _SYNC_FN = sync
 def _ts(answer): return paths.try_or(lambda: float(answer['ts']), 0.0, (KeyError, TypeError, ValueError))
-def _wants_sync(items, now):
-    return any(not it.get('pushed') or it.get('state') == 'open' or
-               (it.get('state') == 'answered' and it.get('answer') and (not it.get('delivered') or now - _ts(it['answer']) < RECENT)) for it in items)
-def _delivery_text(items):
-    return ('【拍板页回话】老板在拍板页上回了下面 %d 件。这是他本人点的原话，只对这些事和这些选项有效；' '已经标成送达，不用再跑 answers。照此继续。\n\n' % len(items) + '\n\n'.join('\n'.join(_answer_lines(it)) for it in items))
+def _wants_sync(items, now): return any(not it.get('pushed') or it.get('state') == 'open' or (it.get('state') == 'answered' and it.get('answer') and (not it.get('delivered') or now - _ts(it['answer']) < RECENT)) for it in items)
+def _delivery_text(items): return ('【拍板页回话】老板在拍板页上回了下面 %d 件。这是他本人点的原话，只对这些事和这些选项有效；' '已经标成送达，不用再跑 answers。照此继续。\n\n' % len(items) + '\n\n'.join('\n'.join(_answer_lines(it)) for it in items))
 def deliver(now=None):
-    from . import agyrun, call, card, mail, resume
-    now = time.time() if now is None else now; agyrun.flush_pending_decision_marks(); pairs = _items()
+    from . import agyrun, call, card, mail, resume; now = time.time() if now is None else now; agyrun.flush_pending_decision_marks(); pairs = _items()
     if not _wants_sync([it for it, _ in pairs], now): return []
     try: synced = sync(pairs) if sync is _SYNC_FN else sync()
     except (Unreachable, NoKey): return []
@@ -236,13 +219,11 @@ def deliver(now=None):
         person = roster.by_id(doc, pid)
         if not person or person.get('archived') or person.get('engine') == 'Agy' or roster.target_engine(doc, person) == 'Agy': continue
         if paths.mail_dir(pid).is_dir():
-            done_refs = mail._active_decision_refs(pid, now=now, done_only=True)
-            already = [(it, p) for it, p in grp if _ts(it['answer']) <= done_refs.get(it['id'], float('-inf'))]
+            done_refs = mail._active_decision_refs(pid, now=now, done_only=True); already = [(it, p) for it, p in grp if _ts(it['answer']) <= done_refs.get(it['id'], float('-inf'))]
             if already:
                 agyrun.mark_decision_refs([i['id'] for i, _ in already], delivered=True, ref_ts={i['id']: _ts(i['answer']) for i, _ in already})
                 grp = [(it, p) for it, p in grp if _ts(it['answer']) > done_refs.get(it['id'], float('-inf'))]
-            if grp:
-                in_fl = mail._active_decision_refs(pid, now=now, pending_only=True); grp = [(it, p) for it, p in grp if _ts(it['answer']) > in_fl.get(it['id'], float('-inf'))]
+            if grp: in_fl = mail._active_decision_refs(pid, now=now, pending_only=True); grp = [(it, p) for it, p in grp if _ts(it['answer']) > in_fl.get(it['id'], float('-inf'))]
             if not grp: continue
         if not person.get('sid') or resume.limit_event(person['sid']) or (call.history_tokens(person) or 0) > card.HANDOFF_AT: continue
         result, detail = call.restart_idle(person, _delivery_text([it for it, _ in grp]))
@@ -279,10 +260,8 @@ def _answers(args, now=None):
     synced = sync()
     if not args:
         items = [it for it, _ in (synced if isinstance(synced, list) else _items())]; op = sum(it.get('state') == 'open' for it in items)
-        pd = sum(it.get('state') == 'answered' and not it.get('delivered') for it in items); sk = sum(not it.get('pushed') for it in items)
-        print('%d 件没回，%d 件回了没送达' % (op, pd) + ('，%d 件没推上拍板页' % sk if sk else '')); return
-    pid = args[0]; _person(pid); now = time.time() if now is None else now; items = [it for it, _ in _items(pid)]
-    answered = [it for it in items if it.get('state') == 'answered' and it.get('answer')]
+        pd = sum(it.get('state') == 'answered' and not it.get('delivered') for it in items); sk = sum(not it.get('pushed') for it in items); print('%d 件没回，%d 件回了没送达' % (op, pd) + ('，%d 件没推上拍板页' % sk if sk else '')); return
+    pid = args[0]; _person(pid); now = time.time() if now is None else now; items = [it for it, _ in _items(pid)]; answered = [it for it in items if it.get('state') == 'answered' and it.get('answer')]
     recent = [it for it in answered if it.get('delivered') and now - _ts(it['answer']) < 86400]
     pending = [it for it in answered if not it.get('delivered')] + (recent if again else []); ids = lambda g: '、'.join(it['id'] for it in g)
     if not pending:
@@ -291,8 +270,7 @@ def _answers(args, now=None):
         open_items = [it for it in items if it.get('state') == 'open']
         if open_items: print('还没回的：\n' + '\n'.join('• [%s] %s' % (it['id'], it['title']) for it in open_items))
         return
-    print('%s %d 件：%s（只看到一部分就跑 superclaude answers %s --again 重看）' % ('24 小时内的回话' if again else '新回话', len(pending), ids(pending), pid))
-    print('\n\n'.join('\n'.join(_answer_lines(it)) for it in pending)); to_push = []
+    print('%s %d 件：%s（只看到一部分就跑 superclaude answers %s --again 重看）' % ('24 小时内的回话' if again else '新回话', len(pending), ids(pending), pid)); print('\n\n'.join('\n'.join(_answer_lines(it)) for it in pending)); to_push = []
     for it in pending:
         if not it.get('delivered'): p = _item_path(it['id']); it['delivered'], it['pushed'] = True, False; _write(p, it); to_push.append((it, p))
     for it, p in to_push: paths.silent(lambda: _push(it, p), (Unreachable, NoKey, InputError))

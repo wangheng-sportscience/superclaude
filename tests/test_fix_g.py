@@ -416,7 +416,7 @@ class TestFixGUi(Case):
         p1 = render.plain(render.render_line(grok_row, 36, None, False, tick=1))
         self.assertTrue(p0.startswith('   ⠋ ⬢ Grok build'), p0)
         self.assertTrue(p1.startswith('   ⠙ ⬢ Grok build'), p1)
-        self.assertTrue(render.plain(render.render_line(ds_row, 36, None, False)).startswith('   ● ◗ DeepSeek'))
+        self.assertTrue(render.plain(render.render_line(ds_row, 36, None, False)).startswith('   ▹ ◗ DeepSeek'))
 
         # tui.run 的 spin 在只有外包忙时也照旧重画转圈圆点
         for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGWINCH):

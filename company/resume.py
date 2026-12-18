@@ -1,20 +1,12 @@
-"""后台会话额度恢复后自动续接：认出卡在额度上的会话、判断额度是否恢复；也认停在连接报错上的会话，网络通了就叫。"""
-import errno, fcntl, json, os, re, socket, time
-from datetime import datetime, timedelta, timezone
-from typing import Optional
-from zoneinfo import ZoneInfo
-from . import call, decide, ext, moved, org, paths, render, roster, status
-FIVE_HOURS, WAKE_COOLDOWN, INTERVAL, HOT = 5 * 3600, 1800, 60, 95; STOP_WAIT, PID_WAIT, SETTLE, POLL = 60, 30, 2, 0.5
+"""后台会话额度恢复后自动续接：认出卡在额度上的会话、判断额度是否恢复；也认停在连接报错上的会话，网络通了就叫。"""; import errno, fcntl, json, os, re, socket, time; from datetime import datetime, timedelta, timezone; from typing import Optional
+from zoneinfo import ZoneInfo; from . import call, decide, ext, moved, org, paths, render, roster, status; FIVE_HOURS, WAKE_COOLDOWN, INTERVAL, HOT = 5 * 3600, 1800, 60, 95; STOP_WAIT, PID_WAIT, SETTLE, POLL = 60, 30, 2, 0.5
 CONTINUE_TEXT = ('Your claude.ai usage limit has reset. Continue the task you were working on when the limit was reached; ' 'do not repeat work that is already complete.\n\n'
                  '（superclaude 自动续接：额度已经恢复，之前「额度用完」的提示不再适用。接着干额度用完前手上那件事，已经做完的别重做。' '之前在后台跑的命令可能还在跑，也可能已经跑完，先看它们的输出文件再决定。干完照原来的规矩汇报。' '这条是系统在额度恢复后自动发的，不是老板的新指示。）')
 NET_ERRORS = ('API Error: Connection refused', "API Error: Can't reach the API server", 'API Error: Connection lost mid-response')
 NET_BLOCKED = "API Error: Request blocked before it reached Anthropic's API (HTTP 403)"; NET_COOLDOWN, NET_BACKOFF, NET_STREAK_RESET, NET_MAX_AGE = 300, 5, 6 * 3600, 12 * 3600
-NET_TEXT = ('（superclaude 自动续接：刚才这台机器连不上模型接口（连接被拒绝、中途断开或网络出口被拦），那一轮断在半路，现在连得上了。' '接着干断线前手上那件事，已经做完的别重做。' '之前在后台跑的命令可能还在跑，也可能已经跑完，先看它们的输出文件再决定。干完照原来的规矩汇报。'
-            '这条是系统在网络恢复后自动发的，不是老板的新指示。）')
-_RESET = re.compile(r'resets (\d{1,2})(?::(\d{2}))?\s*(am|pm) \(([^)]+)\)')
-_DATED_RESET = re.compile(r'\bresets\s+([A-Za-z]{3})\s+(\d{1,2})\s+at\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)\s+\(([^)]+)\)', re.I)
-_MONTHS = {n: i for i, n in enumerate(('jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'), 1)}; _SHANGHAI = timezone(timedelta(hours=8))
-_WHO = re.compile(r'hit your (.+?) limit')
+NET_TEXT = ('（superclaude 自动续接：刚才这台机器连不上模型接口（连接被拒绝、中途断开或网络出口被拦），那一轮断在半路，现在连得上了。' '接着干断线前手上那件事，已经做完的别重做。' '之前在后台跑的命令可能还在跑，也可能已经跑完，先看它们的输出文件再决定。干完照原来的规矩汇报。' '这条是系统在网络恢复后自动发的，不是老板的新指示。）')
+_RESET = re.compile(r'resets (\d{1,2})(?::(\d{2}))?\s*(am|pm) \(([^)]+)\)'); _DATED_RESET = re.compile(r'\bresets\s+([A-Za-z]{3})\s+(\d{1,2})\s+at\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)\s+\(([^)]+)\)', re.I)
+_MONTHS = {n: i for i, n in enumerate(('jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'), 1)}; _SHANGHAI = timezone(timedelta(hours=8)); _WHO = re.compile(r'hit your (.+?) limit')
 def _ts(s) -> float: return datetime.fromisoformat(s.replace('Z', '+00:00')).astimezone(timezone.utc).timestamp()
 def _blocks(rec): c = (rec.get('message') or {}).get('content'); return c if isinstance(c, list) else []
 def _human(rec) -> bool:
@@ -36,9 +28,7 @@ def _kind(rec) -> Optional[str]:
 def _reset_ts(text, event_ts) -> Optional[float]:
     m = _RESET.search(text)
     if not m: return None
-    try:
-        at = datetime.fromtimestamp(event_ts, ZoneInfo(m.group(4)))
-        clock = at.replace(hour=int(m.group(1)) % 12 + (12 if m.group(3) == 'pm' else 0), minute=int(m.group(2) or 0), second=0, microsecond=0)
+    try: at = datetime.fromtimestamp(event_ts, ZoneInfo(m.group(4))); clock = at.replace(hour=int(m.group(1)) % 12 + (12 if m.group(3) == 'pm' else 0), minute=int(m.group(2) or 0), second=0, microsecond=0)
     except (ValueError, KeyError, OSError): return None
     if clock <= at: clock += timedelta(days=1)
     cap = FIVE_HOURS if '5-hour' in text else 24 * 3600; return clock.timestamp() if clock.timestamp() - event_ts <= cap else None
@@ -48,8 +38,7 @@ def _dated_reset_ts(text, event_ts) -> Optional[float]:
     try:
         hour = int(m.group(3))
         if not 1 <= hour <= 12: return None
-        at = datetime.fromtimestamp(event_ts, _SHANGHAI)
-        clock = at.replace(month=_MONTHS[m.group(1).lower()], day=int(m.group(2)), hour=hour % 12 + (12 if m.group(5).lower() == 'pm' else 0),
+        at = datetime.fromtimestamp(event_ts, _SHANGHAI); clock = at.replace(month=_MONTHS[m.group(1).lower()], day=int(m.group(2)), hour=hour % 12 + (12 if m.group(5).lower() == 'pm' else 0),
                            minute=int(m.group(4) or 0), second=0, microsecond=0)
         if clock < at: clock = clock.replace(year=clock.year + 1)
         stamp = clock.timestamp()
@@ -61,8 +50,7 @@ def limit_label(event, now=None) -> str:
     head = who + ' 用完' if who and 'hour' not in who and who.lower() != 'weekly' else '额度用完'; at = event.get('reset') or _dated_reset_ts(text, event['ts'])
     if not at: return head
     now = time.time() if now is None else now; return head + ' ' + time.strftime('%H:%M' if at - now < 20 * 3600 else '%m-%d %H:%M', time.localtime(at))
-def _real_reply(rec) -> bool:
-    model = (rec.get('message') or {}).get('model'); return rec.get('type') == 'assistant' and not rec.get('isApiErrorMessage') and bool(model) and model != '<synthetic>'
+def _real_reply(rec) -> bool: model = (rec.get('message') or {}).get('model'); return rec.get('type') == 'assistant' and not rec.get('isApiErrorMessage') and bool(model) and model != '<synthetic>'
 def limit_event(sid, path=None) -> Optional[dict]:
     path = status._transcript(sid) if path is None else path
     if not path: return None
@@ -74,8 +62,7 @@ def limit_event(sid, path=None) -> Optional[dict]:
             rec = json.loads(line); kind = _kind(rec)
             if kind in ('hard', 'net') and ran: return None
             if kind in ('wrap_up', 'hard', 'net'):
-                ts, text = _ts(rec['timestamp']), (_first_text(rec) if kind != 'wrap_up' else '')
-                ev = {'uuid': rec['uuid'], 'ts': ts, 'kind': kind, 'reset': _reset_ts(text, ts) if kind == 'hard' else None}
+                ts, text = _ts(rec['timestamp']), (_first_text(rec) if kind != 'wrap_up' else ''); ev = {'uuid': rec['uuid'], 'ts': ts, 'kind': kind, 'reset': _reset_ts(text, ts) if kind == 'hard' else None}
                 if kind != 'wrap_up': ev['text'] = text
                 return ev
             ran = ran or _real_reply(rec)
@@ -93,9 +80,7 @@ def save_state(state) -> None: roster._atomic_write(_state_file(), json.dumps(st
 def load_state(now, save=True) -> dict:
     try:
         s = json.loads(_state_file().read_text(encoding='utf-8')); f, done = s.get('failed'), s.setdefault('done', {})
-        if (type(s.get('since')) in (int, float) and isinstance(f, dict) and all(type(v) is str for v in f.values())
-                and isinstance(done, dict) and all(type(v) is str for v in done.values())):
-            return s
+        if (type(s.get('since')) in (int, float) and isinstance(f, dict) and all(type(v) is str for v in f.values()) and isinstance(done, dict) and all(type(v) is str for v in done.values())): return s
     except (OSError, ValueError, AttributeError): pass
     s = {'since': now, 'failed': {}, 'done': {}}
     if save: save_state(s)
@@ -114,9 +99,7 @@ def pending(doc, state, retry_failed, now=None) -> list:
         if not retry_failed and e['uuid'] in (state['failed'].get(sid), state['done'].get(sid)): continue
         out.append((p, e))
     return out
-def _agent(rows, sid, job=None):
-    ms = [r for r in rows if isinstance(r, dict) and r.get('sessionId') == sid and (job is None or r.get('id') == job)]
-    return next((r for r in ms if r.get('pid')), ms[0] if ms else None)
+def _agent(rows, sid, job=None): ms = [r for r in rows if isinstance(r, dict) and r.get('sessionId') == sid and (job is None or r.get('id') == job)]; return next((r for r in ms if r.get('pid')), ms[0] if ms else None)
 def _due(event, limits) -> Optional[float]:
     if event['kind'] == 'hard': return event.get('reset') or _dated_reset_ts(event.get('text', ''), event['ts'])
     if event['kind'] == 'net': return event['ts'] + NET_COOLDOWN
@@ -185,8 +168,7 @@ def wake_one(person: dict, even_attached=False, switched_at=None) -> tuple:
     return 'woke', '叫醒了，接着干'
 def _write_log(person, text):
     path = paths.cache_dir() / 'resume.log'; path.parent.mkdir(parents=True, exist_ok=True)
-    with open(str(path), 'a', encoding='utf-8') as log:
-        log.write('%s 「%s」：%s\n' % (time.strftime('%Y-%m-%d %H:%M:%S', time.localtime()), roster.title(person), ' '.join(str(text).splitlines())))
+    with open(str(path), 'a', encoding='utf-8') as log: log.write('%s 「%s」：%s\n' % (time.strftime('%Y-%m-%d %H:%M:%S', time.localtime()), roster.title(person), ' '.join(str(text).splitlines())))
 def run(mode: str) -> tuple:
     if mode not in ('now', 'list', 'auto'): raise ValueError('续接模式不认识：%s' % mode)
     path = paths.cache_dir() / 'resume.lock'
@@ -223,8 +205,7 @@ def run(mode: str) -> tuple:
         if mode == 'list':
             lines = []
             for person, event in items:
-                line = '「%s」：%s %s' % (roster.title(person), '断线于' if event['kind'] == 'net' else '到限于', time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(event['ts'])))
-                tokens = call.history_tokens(person)
+                line = '「%s」：%s %s' % (roster.title(person), '断线于' if event['kind'] == 'net' else '到限于', time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(event['ts']))); tokens = call.history_tokens(person)
                 if tokens is None: line += '；历史长度读不出'
                 elif tokens > call.WAKE_LIMIT: line += '；历史很长（约 %s），切组织后第一次叫醒很贵，可以先换班' % call.wan(tokens)
                 lines.append(line)
@@ -245,11 +226,9 @@ def run(mode: str) -> tuple:
             woken = state['woken'] = state.get('woken') if isinstance(state.get('woken'), dict) else {}
             streak = state['net_streak'] = state.get('net_streak') if isinstance(state.get('net_streak'), dict) else {}; last = woken.get(person['id']) or 0
             if now - last > NET_STREAK_RESET: streak.pop(person['id'], None)
-            tries = streak.get(person['id']) if type(streak.get(person['id'])) is int else 0
-            cooldown = NET_COOLDOWN * 2 ** max(0, min(tries, NET_BACKOFF + 1) - 1) if net else WAKE_COOLDOWN
+            tries = streak.get(person['id']) if type(streak.get(person['id'])) is int else 0; cooldown = NET_COOLDOWN * 2 ** max(0, min(tries, NET_BACKOFF + 1) - 1) if net else WAKE_COOLDOWN
             if mode == 'auto' and not switched and 0 <= now - last < cooldown: continue
-            due = _due(event, limits); even_attached = mode == 'now' or switched or (due is not None and due <= now)
-            result, detail = wake_one(person, even_attached, switched_at if switched else None)
+            due = _due(event, limits); even_attached = mode == 'now' or switched or (due is not None and due <= now); result, detail = wake_one(person, even_attached, switched_at if switched else None)
             if result == 'skip':
                 if mode == 'now': lines.append('「%s」：没叫——%s' % (roster.title(person), detail))
                 continue

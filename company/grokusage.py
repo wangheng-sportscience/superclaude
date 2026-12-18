@@ -1,10 +1,5 @@
-"""Grok 套餐额度：模拟终端开 Grok 界面敲 /usage 抄百分比与重置时刻写缓存，不发模型请求。"""
-import fcntl, json, os, pty, re, select, shutil, signal, struct, termios, time
-from datetime import datetime
-from pathlib import Path
-from urllib.parse import quote
-from . import paths
-ROWS, COLS, PAUSE, WAIT_START, WAIT_USAGE = 40, 120, 1.0, 40, 20; _SEQ = re.compile(r'\x1b\[([0-9;?]*)([ -/]*[@-~])|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b.?|([^\x1b])', re.S)
+"""Grok 套餐额度：模拟终端开 Grok 界面敲 /usage 抄百分比与重置时刻写缓存，不发模型请求。"""; import fcntl, json, os, pty, re, select, shutil, signal, struct, termios, time; from datetime import datetime; from pathlib import Path
+from urllib.parse import quote; from . import paths; ROWS, COLS, PAUSE, WAIT_START, WAIT_USAGE = 40, 120, 1.0, 40, 20; _SEQ = re.compile(r'\x1b\[([0-9;?]*)([ -/]*[@-~])|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b.?|([^\x1b])', re.S)
 def screen(raw) -> str:
     grid, r, c = [[' '] * COLS for _ in range(ROWS)], 0, 0
     for m in _SEQ.finditer(raw):
@@ -81,5 +76,4 @@ def refresh(grok_home=None, now=None) -> bool:
     except OSError: pass
     finally: _quit(pid, fd); shutil.rmtree(str(Path(grok_home or Path.home() / '.grok') / 'sessions' / quote(str(cwd), safe='')), ignore_errors=True)
     if not usage: return False
-    out = paths.grok_usage_file(); tmp = out.with_name(out.name + '.tmp'); tmp.write_text(json.dumps({'fetched_at': now, 'usage': usage}), encoding='utf-8')
-    os.replace(str(tmp), str(out)); return True
+    out = paths.grok_usage_file(); tmp = out.with_name(out.name + '.tmp'); tmp.write_text(json.dumps({'fetched_at': now, 'usage': usage}), encoding='utf-8'); os.replace(str(tmp), str(out)); return True

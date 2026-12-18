@@ -1,7 +1,4 @@
-"""自检：外部依赖（claude、zellij、额度数据、钩子、花名册）变了，用一句话点名报出来。"""
-import json, time
-from typing import Optional
-from . import agy, ext, paths, roster, status
+"""自检：外部依赖（claude、zellij、额度数据、钩子、花名册）变了，用一句话点名报出来。"""; import json, time; from typing import Optional; from . import agy, ext, paths, roster, status
 NEEDED_FLAGS = ('--bg', '--resume', '--name', '--model', '--effort', '--remote-control', 'attach')
 AGY_NEEDED_FLAGS = ('--mode', '--remote-control', '--conversation', '--output-format', '--model', '--settings', '--print-timeout'); INTERVAL, USAGE_MAX_AGE = 3600, 12 * 3600
 def _agy_problems() -> list:
@@ -16,9 +13,7 @@ def _agy_problems() -> list:
     except agy.AgyError as e: out.append(str(e))
     return out
 def _hook_installed() -> bool:
-    try:
-        doc = json.loads(paths.claude_settings().read_text(encoding='utf-8'))
-        return any('superclaude card' in h.get('command', '') for g in doc['hooks']['SessionStart'] for h in g.get('hooks', []))
+    try: doc = json.loads(paths.claude_settings().read_text(encoding='utf-8')); return any('superclaude card' in h.get('command', '') for g in doc['hooks']['SessionStart'] for h in g.get('hooks', []))
     except (OSError, ValueError, KeyError, TypeError, AttributeError): return False
 def run(now=None) -> list:
     now, out = (time.time() if now is None else now), []
@@ -56,13 +51,9 @@ def hints() -> list:
         if 'not running' in ext.agy_out(['remote-control', 'status'])[1].lower(): return ['提示：手机网页接续空闲会话需运行 `agy remote-control start`（当前常驻守护进程未开启）']
     except ext.ExtError: pass
     return []
-def save(problems, now=None) -> None:
-    roster._atomic_write(paths.cache_dir() / 'selfcheck.json', json.dumps({'at': time.time() if now is None else now, 'problems': list(problems)}, ensure_ascii=False))
-def cached() -> Optional[dict]:
-    d = paths.cached_json(paths.cache_dir() / 'selfcheck.json', lambda x: x if isinstance(x, dict) and isinstance(x.get('problems'), list) else None)
-    return dict(d) if d else None
-def summary() -> str:
-    p = (cached() or {}).get('problems') or []; return ('自检没过：%s%s · 运行 superclaude check 看全部' % (p[0], '（共 %d 条）' % len(p) if len(p) > 1 else '')) if p else ''
+def save(problems, now=None) -> None: roster._atomic_write(paths.cache_dir() / 'selfcheck.json', json.dumps({'at': time.time() if now is None else now, 'problems': list(problems)}, ensure_ascii=False))
+def cached() -> Optional[dict]: d = paths.cached_json(paths.cache_dir() / 'selfcheck.json', lambda x: x if isinstance(x, dict) and isinstance(x.get('problems'), list) else None); return dict(d) if d else None
+def summary() -> str: p = (cached() or {}).get('problems') or []; return ('自检没过：%s%s · 运行 superclaude check 看全部' % (p[0], '（共 %d 条）' % len(p) if len(p) > 1 else '')) if p else ''
 def maybe_start(now=None) -> bool: return status.maybe_spawn('selfcheck.lock', 'selfcheck-at', INTERVAL, 'COMPANY_SELFCHECK', ['check', '--quiet'], now)
 def main(quiet=False) -> int:
     problems, save_err = run(), None

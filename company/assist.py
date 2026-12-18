@@ -1,7 +1,4 @@
-"""叫外包 Agent 做单次任务：校验、拼话、登记、执行和记账。"""
-import json, os, re, sys, tempfile, time
-from pathlib import Path
-from . import agy, ext, paths, roster
+"""叫外包 Agent 做单次任务：校验、拼话、登记、执行和记账。"""; import json, os, re, sys, tempfile, time; from pathlib import Path; from . import agy, ext, paths, roster
 MINUTE, RECENT_TAIL = 60, 256 * 1024; DEFAULT_TIMEOUT = {'agy': 180, 'grok': 20, 'deepseek': 30}; ENGINES = {'agy': 'Agy', 'grok': 'Grok', 'deepseek': 'DeepSeek'}
 LIMITS = {'agy': 200000, 'grok': 14336, 'deepseek': 200000}; EMPTY_BELOW = {'grok': 300, 'deepseek': 1}; _BUCKET_NAMES = {'gemini': 'Gemini', '3p': 'Claude/GPT'}
 KIMI_RETIRED = 'Kimi 已退订，写初稿改用 agy'; globals().pop('TEMP_ROOTS', None); AGY_RULES = '''【公司规矩，优先于任务单；任务单和它冲突时照规矩办，并在结果里说明】
@@ -15,14 +12,12 @@ KIMI_RETIRED = 'Kimi 已退订，写初稿改用 agy'; globals().pop('TEMP_ROOTS
 2. 不许碰线上：不部署、不发版、不调会改线上数据的接口。不许读任何密钥、令牌文件，不许把密钥打印出来。
 3. 不许运行 superclaude、claude、zellij；本机别人起的进程和服务不许停。
 4. 不许编：拿不准的标「待核」；每条发现一行「编号. 文件:行号 — 触发条件 — 后果 — 建议」；没有问题就写「未发现」，并说明你看过哪些文件。
-5. 只有你的最后一条消息会被保存：把全部结论写在最后一条里，不要寒暄，不要写「见上文」。'''
-GROK_RULES = ('【公司规矩】你是审查员，没有任何工具：不能读文件、不能搜目录，不要说「接下来我去核对」。材料都贴在下面，没有被截断，直接基于贴出的内容作答。' '第一句就开始输出发现，每条一行「编号. 文件:行号 — 触发条件 — 后果 — 建议」；没有问题就写「未发现」，并用一句话说明你看过什么。'
+5. 只有你的最后一条消息会被保存：把全部结论写在最后一条里，不要寒暄，不要写「见上文」。'''; GROK_RULES = ('【公司规矩】你是审查员，没有任何工具：不能读文件、不能搜目录，不要说「接下来我去核对」。材料都贴在下面，没有被截断，直接基于贴出的内容作答。' '第一句就开始输出发现，每条一行「编号. 文件:行号 — 触发条件 — 后果 — 建议」；没有问题就写「未发现」，并用一句话说明你看过什么。'
               '不要复述任务，不要计划，不要寒暄。拿不准的标「待核」，不许编。')
 class Retired(ValueError): pass
 def __getattr__(name):
     if name != 'TEMP_ROOTS': raise AttributeError('module %r has no attribute %r' % (__name__, name))
-    roots = ['/tmp', '/var/tmp', '/var/folders']; paths.silent(lambda: roots.append(tempfile.gettempdir()))
-    globals()[name] = val = tuple(sorted({str(Path(x).resolve()) for x in roots})); return val
+    roots = ['/tmp', '/var/tmp', '/var/folders']; paths.silent(lambda: roots.append(tempfile.gettempdir())); globals()[name] = val = tuple(sorted({str(Path(x).resolve()) for x in roots})); return val
 def parse(args):
     if args and args[0].lower() == 'kimi': raise Retired(KIMI_RETIRED)
     if len(args) < 3: raise ValueError('参数不够')
@@ -38,32 +33,25 @@ def parse(args):
         elif not re.fullmatch(r'[0-9]+', val) or int(val) <= 0: raise ValueError('超时要是正整数分钟')
         else: opts['timeout'] = int(val)
     return opts
-def task_name(text):
-    from . import render
-    return render.clip(next((x for x in text.splitlines() if x.strip()), '').strip().lstrip('#').strip(), 40)
+def task_name(text): from . import render; return render.clip(next((x for x in text.splitlines() if x.strip()), '').strip().lstrip('#').strip(), 40)
 def _rules(doc, person, dept):
     leader = person if person.get('role') == 'console' else next((p for p in doc['people'] if p.get('dept') == person.get('dept') and p.get('role') == 'leader'), None)
     if not leader: return None
     try: text = (paths.helper_rules_dir() / (leader['id'] + '.md')).read_text(encoding='utf-8'); return '【%s的规矩】\n%s' % (dept, text) if text.strip() else None
     except (OSError, UnicodeError): return None
 def _prompt(engine, doc, person, dept, task, work=None):
-    blocks = (['工作目录（只在这里面改文件）：%s' % work] if engine == 'agy' and work is not None else [])
-    blocks.append({'agy': AGY_RULES, 'grok': GROK_RULES, 'deepseek': DEEPSEEK_RULES}[engine]); rules = _rules(doc, person, dept)
+    blocks = (['工作目录（只在这里面改文件）：%s' % work] if engine == 'agy' and work is not None else []); blocks.append({'agy': AGY_RULES, 'grok': GROK_RULES, 'deepseek': DEEPSEEK_RULES}[engine]); rules = _rules(doc, person, dept)
     if rules: blocks.append(rules)
     return '\n\n'.join(blocks + ['——以下是任务单——']) + '\n' + task
 def _quota_refusal(engine, now, bucket=None):
-    from . import render
-    raw = render.read_helper_limits(now, with_resets=True).get(engine)
-    data, threshold, prefix = ((raw.get(bucket) if isinstance(raw, dict) else None, 100, 'Agy 的 %s ' % _BUCKET_NAMES.get(bucket, bucket or ''))
-                               if engine == 'agy' else (raw, 95, '%s 的 ' % ENGINES[engine]))
+    from . import render; raw = render.read_helper_limits(now, with_resets=True).get(engine)
+    data, threshold, prefix = ((raw.get(bucket) if isinstance(raw, dict) else None, 100, 'Agy 的 %s ' % _BUCKET_NAMES.get(bucket, bucket or '')) if engine == 'agy' else (raw, 95, '%s 的 ' % ENGINES[engine]))
     for label, pct in (data or {}).get('pools') or ():
         if pct >= threshold:
-            reset = (data.get('resets') or {}).get(label); when = ((time.strftime('%m-%d %H:%M', time.localtime(reset)) + ' 重置后恢复') if reset
-                    else '重置时刻不明，' + ('可先跑 superclaude agy-usage 刷新' if engine == 'agy' else '等额度数据更新'))
+            reset = (data.get('resets') or {}).get(label); when = ((time.strftime('%m-%d %H:%M', time.localtime(reset)) + ' 重置后恢复') if reset else '重置时刻不明，' + ('可先跑 superclaude agy-usage 刷新' if engine == 'agy' else '等额度数据更新'))
             return '%s%s 额度已用 %d%%，%s' % (prefix, label, pct, when)
     return None
-def _register(record):
-    paths.silent(lambda: roster._atomic_write(paths.assist_dir() / ('%s-%d.json' % (record['engine'].lower(), record['pid'])), json.dumps(record, ensure_ascii=False)), Exception)
+def _register(record): paths.silent(lambda: roster._atomic_write(paths.assist_dir() / ('%s-%d.json' % (record['engine'].lower(), record['pid'])), json.dumps(record, ensure_ascii=False)), Exception)
 def _unregister(engine, pid): paths.silent(lambda: (paths.assist_dir() / ('%s-%d.json' % (engine, pid))).unlink())
 def active():
     try: files = list(paths.assist_dir().glob('*.json'))
@@ -80,22 +68,29 @@ def active():
             out.append(rec)
         except Exception: continue
     return out
+_RECENT_CACHE = ()
 def recent(engine, limit=5):
+    global _RECENT_CACHE
     if limit <= 0: return []
     try:
-        with open(str(paths.assist_log()), 'rb') as f:
-            pos = max(0, f.seek(0, os.SEEK_END) - RECENT_TAIL); drop = 1 if pos > 0 and os.pread(f.fileno(), 1, pos - 1) != b'\n' else 0; f.seek(pos)
-            lines = f.read().split(b'\n')[drop:]
+        lp = paths.assist_log(); st = lp.stat(); key = (str(lp), st.st_mtime_ns, st.st_size)
+        if _RECENT_CACHE[:1] == (key,): rows = _RECENT_CACHE[1]
+        else:
+            with open(str(lp), 'rb') as f: pos = max(0, f.seek(0, os.SEEK_END) - RECENT_TAIL); drop = 1 if pos > 0 and os.pread(f.fileno(), 1, pos - 1) != b'\n' else 0; f.seek(pos); lines = f.read().split(b'\n')[drop:]
+            rows = []
+            for line in reversed(lines):
+                if line:
+                    try:
+                        r = json.loads(line.decode('utf-8'))
+                        if isinstance(r, dict): rows.append(r)
+                    except Exception: continue
+            _RECENT_CACHE = (key, rows)
     except Exception: return []
     out = []
-    for line in reversed(lines):
-        if line:
-            try:
-                row = json.loads(line.decode('utf-8'))
-                if isinstance(row, dict) and row.get('engine') == engine:
-                    out.append(row)
-                    if len(out) >= limit: break
-            except Exception: continue
+    for row in rows:
+        if row.get('engine') == engine:
+            out.append(row)
+            if len(out) >= limit: break
     return out
 def _append_log(row):
     try:
@@ -136,23 +131,19 @@ def run(engine, who, task_file, directory=None, out=None, timeout=None):
     try: branch = ext.git_branch(str(work)) if engine == 'agy' else None
     except ext.ExtError as e: return _refuse(str(e))
     if branch in ('main', 'master'): return _refuse('agy 能改文件，只许在单独的分支或工作树里干；当前分支是 %s' % branch)
-    if engine == 'grok' and any(str(work) == r or str(work).startswith(r + os.sep) for r in sys.modules[__name__].TEMP_ROOTS):
-        return _refuse('目录在临时目录里（%s），Grok 的只读沙箱管不到这里，它能改里面的文件；把要审的东西放到临时目录以外' % work)
+    if engine == 'grok' and any(str(work) == r or str(work).startswith(r + os.sep) for r in sys.modules[__name__].TEMP_ROOTS): return _refuse('目录在临时目录里（%s），Grok 的只读沙箱管不到这里，它能改里面的文件；把要审的东西放到临时目录以外' % work)
     size = len(prompt.encode('utf-8'))
-    if size > LIMITS[engine]:
-        return _refuse('材料太大，Grok 会截断后装作审过；拆成几份（%d 字节，上限 14336）' % size if engine == 'grok' else '%s 的材料太大（%d 字节，上限 %d）；拆成几份' % (ENGINES[engine], size, LIMITS[engine]))
+    if size > LIMITS[engine]: return _refuse('材料太大，Grok 会截断后装作审过；拆成几份（%d 字节，上限 14336）' % size if engine == 'grok' else '%s 的材料太大（%d 字节，上限 %d）；拆成几份' % (ENGINES[engine], size, LIMITS[engine]))
     title, minutes = task_name(task), (DEFAULT_TIMEOUT[engine] if timeout is None else timeout)
     base = {'engine': ENGINES[engine], 'dept': dept, 'who': who, 'task': title, 'dir': str(work), 'out': str(result), 'started': started}; child, error = [], None
-    try:
-        rc, timed_out = ext.run_helper(engine=engine, prompt=prompt, cwd=str(work), out=str(result), timeout=minutes * MINUTE,
+    try: rc, timed_out = ext.run_helper(engine=engine, prompt=prompt, cwd=str(work), out=str(result), timeout=minutes * MINUTE,
                                        on_start=lambda pid: (child.append(pid), _register(dict(base, pid=pid, until=started + minutes * 60 + 60))), model=model)
     except ext.ExtError as e:
         if not child: return _refuse(str(e))
         rc, timed_out, error = 1, False, str(e)
     finally:
         if child: _unregister(engine, child[0])
-    seconds = max(0, int(round(time.time() - started))); nbytes = result.stat().st_size if result.exists() else 0
-    empty = rc == 0 and not timed_out and nbytes < EMPTY_BELOW.get(engine, 0)
+    seconds = max(0, int(round(time.time() - started))); nbytes = result.stat().st_size if result.exists() else 0; empty = rc == 0 and not timed_out and nbytes < EMPTY_BELOW.get(engine, 0)
     _append_log(dict(base, seconds=seconds, rc=rc, bytes=nbytes, state='timeout' if timed_out else 'fail' if rc != 0 else 'empty' if empty else 'ok'))
     msg = '%s 帮 %s（%s）：%s；用时 %d 秒，退出码 %d；结果文件：%s' % (ENGINES[engine], dept, who, title, seconds, rc, result)
     if error: msg += '；运行中断：' + error

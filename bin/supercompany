@@ -1,0 +1,3 @@
+#!/usr/bin/python3
+"""supercompany：SuperCompany 个人多引擎 Agent 公司终端主入口（与 superclaude 100% 互通）。"""; import importlib.machinery, importlib.util, os, sys
+_sc = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'superclaude'); _sp = importlib.util.spec_from_loader('supercompany_cli', importlib.machinery.SourceFileLoader('supercompany_cli', _sc)); _m = importlib.util.module_from_spec(_sp); _sp.loader.exec_module(_m); sys.exit(_m.main(sys.argv[1:]))

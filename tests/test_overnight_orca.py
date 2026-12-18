@@ -91,15 +91,15 @@ class TestOvernightOrca(Case):
         agy_bin.write_text(
             '#!/usr/bin/python3\nimport pathlib, sys, time\n'
             'tp = pathlib.Path(%r)\n'
-            'for i in range(5):\n'
-            '    time.sleep(0.18)\n'
+            'for i in range(6):\n'
+            '    time.sleep(0.16)\n'
             '    tp.write_text(f"step {i}\\n", encoding="utf-8")\n'
             'sys.stdout.write("{\\"event\\":\\"result\\",\\"result\\":{\\"status\\":\\"SUCCESS\\",\\"response\\":\\"OK\\"}}\\n")\n'
             'sys.stdout.flush()\n' % str(tpath),
             encoding='utf-8',
         )
         agy_bin.chmod(0o755)
-        rc_act, to_act, _ = ext.agy_stream_turn('hi', self.tmp, 'gemini-4-neon-xhigh', 30, sid=SID_A, stall_timeout=0.45)
+        rc_act, to_act, _ = ext.agy_stream_turn('hi', self.tmp, 'gemini-4-neon-xhigh', 30, sid=SID_A, stall_timeout=0.65)
         self.assertEqual((rc_act, to_act), (0, False))
 
     def test_02_poisoned_session_auto_recovery(self):
@@ -348,3 +348,203 @@ class TestOvernightOrca(Case):
         self.assertEqual(len(rem), 1)
         self.assertEqual((rem[0][1].get('kind'), rem[0][1].get('auto_resumed')), ('handover', True))
         self.assertEqual(agyrun.read_state('food').get('handover_stage'), 'wait_turn')
+
+    def test_10_dual_engine_visual_cards_and_claude_live_phase(self):
+        from company import render
+
+        # 1. Agy 岗位忙碌态三卡可视化：阶段轨 + 过滤系统规矩乱码 + 工具步透出 + 高度受控
+        self._to_agy('app-ios', sid=SID_B)
+        tp = paths.agy_transcript_file(SID_B)
+        tp.parent.mkdir(parents=True, exist_ok=True)
+        tp.write_text(
+            json.dumps({'type': 'USER_INPUT', 'created_at': '2026-12-18T00:10:00Z',
+                        'content': '优化首屏渲染延迟\n\n——公司的规矩——\n1. 把汇报写进文件...'}) + '\n'
+            + json.dumps({'type': 'PLANNER_RESPONSE', 'created_at': '2026-12-18T00:11:00Z',
+                          'tool_calls': [{'name': 'run_command', 'args': {'toolSummary': '"Run rendering benchmark"'}}]}) + '\n',
+            encoding='utf-8',
+        )
+        rdir = paths.reports_dir('app-ios')
+        rdir.mkdir(parents=True, exist_ok=True)
+        (rdir / '20261217-200000.md').write_text('做完了\n查看 [说明](file:///tmp/demo/readme.md) 已完成。\n', encoding='utf-8')
+        lp = agyrun._lock_path('app-ios')
+        lp.parent.mkdir(parents=True, exist_ok=True)
+        with open(str(lp), 'a') as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            agyrun.update_state('app-ios', holder='run', turn_kind='mail', started_at=time.time() - 125, live_phase='跑命令')
+            title, lines, _, _, _ = pane._call_screen('app-ios', size=(92, 32))
+        plain_all = render.plain(title) + '\n' + '\n'.join(render.plain(x) for x in lines)
+        self.assertIn('Agy ✦ Neon XHigh', plain_all)
+        self.assertIn('╭─ 当前阶段', plain_all)
+        self.assertIn('正常干活中（跑命令', plain_all)
+        self.assertIn('◉ 跑命令', plain_all)
+        self.assertIn('优化首屏渲染延迟', plain_all)
+        self.assertIn('▸ [跑命令] Run rendering benchmark', plain_all)
+        self.assertNotIn('——公司的规矩——', plain_all)
+        self.assertNotIn('file:///tmp/demo', plain_all)
+        self.assertLessEqual(len(lines), 32)
+
+        # 2. Agy 换引擎交接态：阶段轨清晰切换为三步交接轨，绝不与普通干活混淆
+        agyrun.update_state('app-ios', holder='', handover_stage='reconciling', handover_at=time.time() - 90)
+        _, h_lines, _, _, _ = pane._call_screen('app-ios', size=(92, 32))
+        h_plain = '\n'.join(render.plain(x) for x in h_lines)
+        self.assertIn('换引擎交接中 · 第 2/3 步', h_plain)
+        self.assertIn('◉ ② Grok交叉对账', h_plain)
+
+        # 3. Claude 引擎同步拥有左侧实时微阶段 + superclaude note + 右侧完全一致的三卡可视化
+        roster.update(lambda d: (
+            d.update(engine='Claude'),
+            next(x for x in d['depts'] if x['name'] == 'App 开发部').update(engine='Claude'),
+            roster.by_id(d, 'app').update(engine='Claude', sid=SID_A, model='claude-fable-5-2', effort='xhigh'),
+        ))
+        c_dir = paths.projects_dir() / '-Users-x'
+        c_dir.mkdir(parents=True, exist_ok=True)
+        (c_dir / (SID_A + '.jsonl')).write_text(
+            json.dumps({'type': 'user', 'timestamp': '2026-12-18T00:15:00Z',
+                        'message': {'content': '核查全量编译状态\n\n——公司的规矩——\n不要直接问老板'}}) + '\n'
+            + json.dumps({'type': 'assistant', 'timestamp': '2026-12-18T00:15:20Z',
+                          'message': {'content': [{'type': 'tool_use', 'name': 'Bash',
+                                                   'input': {'description': '运行全套测试检查', 'command': 'pytest'}}]}}) + '\n',
+            encoding='utf-8',
+        )
+        self.fake('agents.json', json.dumps([{'kind': 'background', 'id': 'joba1111', 'state': 'working',
+                                              'status': 'busy', 'sessionId': SID_A, 'pid': 501}]))
+        snap_c = status.snapshot(max_age=0)
+        p_claude = roster.by_id(roster.load(), 'app')
+        self.assertEqual(status.of(p_claude, snap_c, None)[0], 'busy')
+        self.assertIn('在忙·跑命令', status.of(p_claude, snap_c, None)[1])
+        agyrun.set_note('app', '编译核验 3/6')
+        self.assertIn('在忙·编译核验 3/6', status.of(p_claude, snap_c, None)[1])
+
+        c_title, c_lines, c_argv, _, _ = pane._call_screen('app', size=(92, 32))
+        c_plain = render.plain(c_title) + '\n' + '\n'.join(render.plain(x) for x in c_lines)
+        self.assertIn('Claude ✻ Fable 5.2 (XHigh)', c_plain)
+        self.assertIn('╭─ 当前阶段', c_plain)
+        self.assertIn('核查全量编译状态', c_plain)
+        self.assertIn('▸ [跑命令] 运行全套测试检查', c_plain)
+        self.assertNotIn('——公司的规矩——', c_plain)
+        self.assertIn('直接接入 Claude 会话', c_plain)
+        self.assertEqual(c_argv[-2:], ['attach', 'joba1111'])
+
+    def test_11_right_pane_hotkeys_helper_style_and_supercompany_cli(self):
+        import io
+        import signal
+        import subprocess
+        from company import render, takeover
+
+        # 1. 外包行统一用 ▹ + 斜体，去掉大圆点 ●
+        rows = render.build_rows(roster.people(roster.load()), {'by_sid': {}, 'all': [], 'helpers': [], 'assists': []}, {})
+        grok_r = next(r for r in rows if r.get('pid') == 'grok')
+        raw_g = render.render_line(grok_r, 36, None, False)
+        self.assertIn(render.ITALIC, raw_g)
+        self.assertTrue(render.plain(raw_g).startswith('   ▹ ⬢ Grok build'))
+
+        # 2. 右侧卡片屏直接支持 d（回驾驶舱）、/（唤醒左侧搜索秒跳）、T+T（二次确认全员切引擎）
+        class _SeqIn:
+            def __init__(self, items):
+                self._items = list(items)
+
+            def readline(self):
+                return self._items.pop(0) if self._items else ''
+
+            def isatty(self):
+                return bool(self._items)
+
+        gotos, zj_calls, tk_calls = [], [], []
+        for sig in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM):
+            self.addCleanup(signal.signal, sig, signal.getsignal(sig))
+        buf = io.StringIO()
+        seq = _SeqIn(['d', '/', 'T', 'T', ''])
+        with mock.patch.object(layout, 'goto', side_effect=lambda p: gotos.append(p)), \
+                mock.patch.object(ext, 'zj', side_effect=lambda *a: zj_calls.append(a)), \
+                mock.patch.object(takeover, 'start_async', side_effect=lambda t, force=False: tk_calls.append(t) or 'started'), \
+                mock.patch.object(pane.sys, 'stdin', seq), \
+                mock.patch.object(pane.sys, 'stdout', buf), \
+                mock.patch.object(pane.select, 'select', lambda r, w, x, t: ([r[0]], [], [])):
+            pane.run('app-ios')
+        self.assertEqual(gotos, [layout.OUTSIDE])
+        self.assertIn(('move-focus', 'left'), zj_calls)
+        self.assertTrue((paths.cache_dir() / 'jump-trigger-app-ios').exists())
+        self.assertEqual(tk_calls, ['agy'])
+        self.assertIn('再按一次 T 确认全员切换', buf.getvalue())
+
+        # 3. 新主命令 bin/supercompany 可直接调用
+        sc_bin = paths.repo() / 'bin' / 'supercompany'
+        self.assertTrue(os.access(str(sc_bin), os.X_OK))
+        res = subprocess.run([str(sc_bin), '--help'], capture_output=True, text=True, timeout=10)
+        self.assertEqual(res.returncode, 0)
+        self.assertIn('supercompany', res.stdout)
+
+    def test_12_left_taskbar_focus_retention_and_agy_280k_auto_compact(self):
+        from company import mail, render, tui
+
+        # 1. 点击左栏空白/部门行保留左栏焦点（不踢去右栏），点底行「按 T 全员切换」双击直接触发切引擎
+        st = tui.State(me='zongkong', size=(36, 40))
+        tui.refresh(st)
+        self.assertEqual(tui.on_event(st, ('click', 5, 35)), [])
+        self.assertEqual(tui.on_event(st, ('click', 5, 40), now=100.0), [])
+        self.assertEqual(st.confirm_target, 'agy')
+        self.assertEqual(tui.on_event(st, ('click', 5, 40), now=101.0), [('takeover', 'agy')])
+
+        # 2. Agy 上下文达 280k token 时，后台轮转先自动执行一次 /compact 压缩历史再处理本轮信件
+        self._to_agy('app-ios', sid=SID_C)
+        tp = paths.agy_transcript_file(SID_C)
+        tp.parent.mkdir(parents=True, exist_ok=True)
+        tp.write_text(
+            json.dumps({'type': 'PLANNER_RESPONSE', 'input_tokens': 14000, 'cache_read_tokens': 276000}) + '\n',
+            encoding='utf-8',
+        )
+        self.assertEqual(agyrun.agy_context_tokens(SID_C), 290000)
+        t_c, l_c, _, _, _ = pane._call_screen('app-ios', size=(92, 32))
+        p_c = render.plain(t_c) + '\n' + '\n'.join(render.plain(x) for x in l_c)
+        self.assertIn('· 290k', p_c)
+        self.assertIn('上下文已达 290k', p_c)
+
+        mail.enqueue('app-ios', '继续推进后续单测', sender='App 开发部 · leader', now=2000.0)
+        prompts = []
+
+        def fake_turn(prompt, cwd, model, timeout, sid=None, on_line=None, stall_timeout=None, allow_slash=False):
+            prompts.append((prompt, allow_slash))
+            if on_line:
+                on_line(json.dumps({'event': 'result', 'result': {'status': 'SUCCESS', 'conversation_id': sid}}))
+            return 0, False, ''
+
+        with mock.patch.object(ext, 'agy_active_conversations', return_value=set()), \
+                mock.patch.object(ext, 'agy_stream_turn', side_effect=fake_turn):
+            agyrun.run_loop('app-ios', now=2001.0)
+        self.assertEqual(prompts[0], ('/compact', True))
+        self.assertEqual(prompts[1][1], False)
+        self.assertIn('继续推进后续单测', prompts[1][0])
+        self.assertEqual(agyrun.read_state('app-ios').get('last_compact_at'), 2001.0)
+
+        # 3. 窄窗与矮窗安全 + allow_slash 真实命令行参数透传 /compact（不加 任务： 前缀）
+        for w, h in ((30, 12), (34, 16)):
+            _, s_lines, _, _, _ = pane._call_screen('app-ios', size=(w, h))
+            self.assertLessEqual(len(s_lines) + 5, h)
+            self.assertTrue(all(render.dw(render.plain(ln)) <= w for ln in s_lines))
+
+        captured_argv = []
+
+        class _DummyProc:
+            def __init__(self, argv, **kw):
+                captured_argv.append(argv)
+                r, w_fd = os.pipe()
+                os.write(w_fd, b'{"event":"result","result":{"status":"SUCCESS"}}\n')
+                os.close(w_fd)
+                self.stdout = os.fdopen(r, 'rb')
+                self.pid = 999999
+                self.returncode = 0
+
+            def poll(self):
+                return 0
+
+            def wait(self, timeout=None):
+                return 0
+
+        from company import agy
+        with mock.patch.object(agy, 'binary', return_value='/usr/bin/true'), \
+                mock.patch.object(ext.subprocess, 'Popen', side_effect=_DummyProc):
+            ext.agy_stream_turn('/compact', paths.cache_dir(), 'gemini-4-neon-high', 30, sid=SID_C, allow_slash=True)
+            ext.agy_stream_turn('/Users/demo/task', paths.cache_dir(), 'gemini-4-neon-high', 30, sid=SID_C, allow_slash=False)
+        self.assertEqual(captured_argv[0][2], '/compact')
+        self.assertIn('"disableSlashCommands":false', ' '.join(captured_argv[0]))
+        self.assertTrue(captured_argv[1][2].startswith('任务：\n/Users/demo/task'))

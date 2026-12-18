@@ -281,8 +281,8 @@ class TestTaskD(Case):
 
         expected = [
             ('grok', '   ⠋ ⬢ Grok build', '205;214;244', '帮 App 开发部'),
-            ('deepseek', '   ● ◗ DeepSeek', '77;107;254', ''),
-            ('agy', '   ● ✦ Agy', '137;220;235', ''),
+            ('deepseek', '   ▹ ◗ DeepSeek', '77;107;254', ''),
+            ('agy', '   ▹ ✦ Agy', '137;220;235', ''),
         ]
         for offset, (pid, prefix, rgb, rtxt) in enumerate(expected, 1):
             r = rows[ext_idx + offset]
@@ -300,7 +300,7 @@ class TestTaskD(Case):
         # 点选跳转行为不变
         st = tui.State(me='app', size=(36, 40))
         st.rows = rows
-        self.assertEqual(tui.on_event(st, ('click', 5, ext_idx + 1)), [('focus',)])
+        self.assertEqual(tui.on_event(st, ('click', 5, ext_idx + 1)), [])
         self.assertEqual(tui.on_event(st, ('click', 5, ext_idx + 2)), [('goto', 'grok')])
 
     def test_7_agy_capitalized_across_all_taskbar_display_strings(self):
