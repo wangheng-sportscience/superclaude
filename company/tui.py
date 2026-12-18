@@ -24,6 +24,7 @@ def parse_input(data: bytes, jump_mode: bool = False) -> list:
         if data in (b'\r', b'\n'): return [('key', 'enter')]
         if data in (b'T', b't'): return [('key', 'takeover')]
         if data in (b'D', b'd'): return [('key', 'cockpit')]
+        if data in (b'Z', b'z'): return [('key', 'home')]
         if data == b'/': return [('key', 'jump')]
         return [('key', 'cancel')]
     out = []
@@ -149,8 +150,9 @@ def on_event(state, ev, now=None) -> list:
         if not state.takeover_target: state.confirm_target = _retry(state) or ('claude' if state.top_engine == 'Agy' else 'agy'); state.confirm_until = now_ts + CONFIRM_SECONDS
         return []
     was_confirm = bool(state.confirm_target); state.confirm_target, state.confirm_until = '', 0.0
-    if ev == ('key', 'cancel') or (was_confirm and ev[0] == 'key' and ev[1] in ('cockpit', 'jump')): return []
+    if ev == ('key', 'cancel') or (was_confirm and ev[0] == 'key' and ev[1] in ('cockpit', 'home', 'jump')): return []
     if ev == ('key', 'cockpit'): return [('goto', layout.OUTSIDE)]
+    if ev == ('key', 'home'): return [('goto', layout.HOME)]
     if ev == ('key', 'jump'):
         state.jump_query = ''; ms = _jump_matches(state)
         if ms and state.cur not in ms: state.cur = ms[0]; _keep(state, state.cur)

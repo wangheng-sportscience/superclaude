@@ -885,16 +885,17 @@ def _wait_for_run_lock(pid: str, person: dict, run_lock) -> None:
             except OSError as e:
                 if e.errno not in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, errno.EINTR): raise
         print('\033[2J\033[H', end='', flush=True); return
-    from . import render; tty_fd, old_tc = paths.try_or(lambda: sys.stdin.fileno(), -1, (OSError, ValueError)), None
+    from . import pane, render; tty_fd, old_tc = paths.try_or(lambda: sys.stdin.fileno(), -1, (OSError, ValueError)), None
     if tty_fd >= 0:
         old_tc = paths.try_or(lambda: termios.tcgetattr(tty_fd), None, termios.error)
         if old_tc is not None: nt = list(old_tc); nt[3] &= ~termios.ECHO; paths.silent(lambda: termios.tcsetattr(tty_fd, termios.TCSANOW, nt), termios.error)
     try:
+        cols_w = paths.try_or(lambda: os.get_terminal_size(sys.stdout.fileno()).columns, 92, (OSError, ValueError)); card_w = max(24, min(cols_w - 6, 92))
         sid = person.get('sid'); act = agy_activity(pid, sid); seen_steps = list(act.get('steps') or []); print('\033[2J\033[H\n  %s%s · 实时盯梢%s\n' % (render.BOLD, roster.title(person), render.RST), flush=True)
-        print('  %s╭─ 当前阶段 ──────────────────────────────────────────────────────%s' % (render.fg('off'), render.RST)); print('  %s│%s  %s✓ 接单就绪%s ───▸ %s◉ 实时盯梢后台执行%s ───▸ %s○ 结束自动进入对话%s' % (
-            render.fg('off'), render.RST, render.fg('dim'), render.RST, render.BOLD + render.fg('busy'), render.RST, render.fg('dim'), render.RST))
-        if act.get('task'): print('  %s│%s  目标：%s' % (render.fg('off'), render.RST, act['task']))
-        print('  %s╰─────────────────────────────────────────────────────────────────%s\n' % (render.fg('off'), render.RST))
+        track_ln = '%s✓ 接单就绪%s ───▸ %s◉ 实时盯梢后台执行%s ───▸ %s○ 结束自动进入对话%s' % (render.fg('dim'), render.RST, render.BOLD + render.fg('busy'), render.RST, render.fg('dim'), render.RST)
+        c_lines = pane._card('当前阶段', [track_ln] + (['目标：' + act['task']] if act.get('task') else []), card_w, hcol='busy')
+        for c_ln in c_lines: print('  ' + c_ln)
+        print('', flush=True)
         for s_ln in seen_steps: print('  ' + s_ln)
         wait_t0 = time.time()
         while True:

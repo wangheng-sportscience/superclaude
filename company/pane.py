@@ -9,7 +9,30 @@ class _EngineCmd(dict):
 ENGINE_CMD = _EngineCmd({'Grok': ['grok'], 'Agy': []}); _TABLE_ONLY = frozenset('|-: \t─━│┃┼├┤┬┴╋┌┐└┘')
 _REPORT_STATE_COLORS = {'做完了': 'busy', '等回答': 'wait', '等验收': 'wait', '卡住了': 'hot', None: 'dim'}; _NO_START = frozenset('，。、；：？！）」』》】〉,.;:?!)]}…')
 ASK_MAX, NOBODY, WATCH_EVERY, KILL_AFTER = 6, '现在没有人在等你。', 2, 5; _READ = object(); TTY_RESET = '\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[?25h'
-_EMPTY_SNAP = {'by_sid': {}, 'all': [], 'assists': [], 'helpers': [], 'stale': False}; _rep_lines_cache = {}
+_EMPTY_SNAP = {'by_sid': {}, 'all': [], 'assists': [], 'helpers': [], 'stale': False}; _rep_lines_cache = {}; _ANSI_TOK = re.compile(r'(\x1b\[[0-9;]*m)')
+_BAD_ESC = re.compile(r'\x1b(?:\[[0-9;?]*[ -/]*[@-ln-zA-Z~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-_])|[\x00-\x1a\x1c-\x1f]')
+def _sanitize_cell(s: str) -> str: return _BAD_ESC.sub(' ', str(s or ''))
+def _ansi_clip(s: str, n: int, ellipsis: bool = False) -> tuple:
+    s = _sanitize_cell(s)
+    if n <= 0: return '', 0
+    pl = render.plain(s)
+    if render.dw(pl) <= n: return (s + render.RST if '\x1b[' in s else s), render.dw(pl)
+    lim = max(1, n - 1) if (ellipsis and n >= 2) else n
+    if '\x1b[' not in s: c = render.clip(s, lim) + ('…' if ellipsis and n >= 2 else ''); return c, render.dw(c)
+    out, used, colored = [], 0, False
+    for part in _ANSI_TOK.split(s):
+        if not part: continue
+        if _ANSI_TOK.fullmatch(part): out.append(part); colored = True; continue
+        for ch in part:
+            w = render.cw(ch)
+            if used + w > lim:
+                if ellipsis and n >= 2: out.append('…'); used += 1
+                if colored: out.append(render.RST)
+                return ''.join(out), used
+            out.append(ch); used += w
+    if colored: out.append(render.RST)
+    return ''.join(out), used
+def _ansi_pad(s: str, n: int, ellipsis: bool = False) -> str: c, u = _ansi_clip(s, n, ellipsis=ellipsis); return c + ' ' * max(0, n - u)
 def _md_lite(line):
     line = line.expandtabs(4); stripped = line.strip()
     if stripped and all(ch in _TABLE_ONLY for ch in stripped): return None, None
@@ -212,13 +235,19 @@ def _pretty_badge(doc: dict, p: dict, ctok: int = 0) -> str:
     cm, ce = paths.try_or(lambda: roster.planned_claude_config(doc, p), (p.get('model') or '', p.get('effort') or ''), Exception); ce = p.get('effort') or ce; raw = str(p.get('model') or cm or 'default').replace('claude-', '').replace('-', ' ')
     lbl = re.sub(r'(\d)\s+(\d)', r'\1.\2', ' '.join(w.capitalize() for w in raw.split())) + (' (%s)' % ('XHigh' if ce == 'xhigh' else ce.capitalize()) if ce else ''); return 'Claude ✻ ' + lbl
 def _card(heading: str, body: list, width: int, hcol: str = 'accent', max_rows: int = 0) -> list:
-    w = max(14, width); bar_n = max(1, w - render.dw(heading) - 5); b_fg, r = render.fg('off'), render.RST; in_w = max(8, w - 4)
-    top = '%s╭─ %s%s%s %s%s' % (b_fg, render.BOLD + render.fg(hcol), render.clip(heading, max(4, w - 6)), r, b_fg + '─' * bar_n, r); bot = '%s╰%s%s' % (b_fg, '─' * max(4, w - 1), r); inner = []
-    for ln in body:
-        if ln == '': inner.append('%s│%s' % (b_fg, r)); continue
-        if '\x1b[' in ln: inner.append('%s│%s  %s' % (b_fg, r, (render.clip(ln, in_w) + r) if render.dw(render.plain(ln)) > in_w else ln)); continue
-        for idx, part in enumerate(_fold(ln, in_w)): inner.append('%s│%s  %s' % (b_fg, r, ('  ' if idx else '') + part))
-    if max_rows > 0 and len(inner) > max_rows: inner = inner[:max(1, max_rows - 1)] + ['%s│%s  %s%s%s' % (b_fg, r, render.fg('dim'), render.clip('……（共 %d 行，进对话或看原汇报）' % len(inner), in_w), r)]
+    w = max(10, width); heading = _sanitize_cell(heading); h_clip = render.clip(heading, max(3, w - 6)); hw = render.dw(h_clip); bar_n = max(1, w - hw - 5); w_eff = hw + bar_n + 5
+    b_fg, r, in_w = render.fg('off'), render.RST, max(4, w_eff - 5)
+    top = '%s╭─ %s%s%s %s╮%s' % (b_fg, render.BOLD + render.fg(hcol), h_clip, r, b_fg + '─' * bar_n, r)
+    bot = '%s╰%s╯%s' % (b_fg, '─' * (w_eff - 2), r); raw_rows = []
+    for raw_ln in body:
+        if raw_ln == '': raw_rows.append(''); continue
+        for ln in str(raw_ln).splitlines() or ['']:
+            ln = _sanitize_cell(ln)
+            if '\x1b[' in ln: raw_rows.append(ln); continue
+            raw_rows.extend(_fold(ln, in_w))
+    if max_rows > 0 and len(raw_rows) > max_rows:
+        raw_rows = raw_rows[:max(1, max_rows - 1)] + [render.fg('dim') + render.clip('……（共 %d 行，按回车或 / 进对应会话看详情）' % len(raw_rows), in_w) + r]
+    inner = ['%s│%s  %s %s│%s' % (b_fg, r, _ansi_pad(cell, in_w, ellipsis=('\x1b[' in cell)), b_fg, r) for cell in raw_rows]
     return [top] + inner + [bot]
 def _fmt_dur(started_at: float) -> str:
     if not started_at or started_at <= 0: return ''
@@ -243,7 +272,7 @@ def visual_cards(doc: dict, p: dict, snap: dict, rep: dict, base_lines: list, ar
         h_col = 'hot' if align_err else 'wait'; why = align_err or st_agy.get('align_skip') or ('按回车自动切到 %s' % want_eng); stage_rows = [render.BOLD + render.fg(h_col) + '● 引擎切换待处理：' + str(why) + render.RST,
                       arrow.join([_node('当前 ' + eng, 'done'), _node('目标 ' + want_eng, 'err' if align_err else 'active', h_col)])]
     elif hp:
-        step, total, h_lbl, h_sec = hp; h_dur = ('%dm%02ds' % (h_sec // 60, h_sec % 60)) if h_sec >= 60 else ('%ds' % h_sec); names = ('① 读旧账写清单', '② Grok交叉对账', '③ 补漏就绪')
+        step, total, h_lbl, h_sec = hp; h_dur = ('%dm%02ds' % (h_sec // 60, h_sec % 60)) if h_sec >= 60 else ('%ds' % h_sec); names = ('1. 读旧账写清单', '2. Grok交叉对账', '3. 补漏就绪')
         track = arrow.join(_node(nm, 'done' if idx < step else ('active' if idx == step else 'todo'), 'accent') for idx, nm in enumerate(names, 1))
         stage_rows = [render.BOLD + render.fg('accent') + ('● 换引擎交接中 · 第 %d/%d 步：%s（已 %s）' % (step, total, h_lbl, h_dur)) + render.RST, track]
     elif cat == 'busy' or holder == 'open':
@@ -264,7 +293,7 @@ def visual_cards(doc: dict, p: dict, snap: dict, rep: dict, base_lines: list, ar
     else: h_col = 'report' if cat == 'report' else 'dim'; stage_rows = [render.BOLD + render.fg('busy' if cat == 'report' else 'dim') + ('● 原地待命中（%s）' % now_txt) + render.RST,
                       arrow.join([_node('接单就绪', 'done'), _node('执行完成', 'done'), _node('待命中（随时可进对话）', 'active', 'accent')])]
     max_lines = max(5, rows - 5)
-    extra_st = [render.fg('wait') + ('⚠ 上下文已达 %dk（后台满 %dk 自动压缩；交互对话内可敲 /compact 省额度）' % (ctok_v // 1000, agyrun.AUTO_COMPACT_TOKENS // 1000)) + render.RST] if ctok_v >= 250000 else []
+    extra_st = [render.fg('wait') + ('! 上下文已达 %dk（后台满 %dk 自动压缩；交互对话内可敲 /compact 省额度）' % (ctok_v // 1000, agyrun.AUTO_COMPACT_TOKENS // 1000)) + render.RST] if ctok_v >= 250000 else []
     out = _card('当前阶段', stage_rows + extra_st, card_w, hcol=h_col, max_rows=max(1, max_lines - 4)); act_rows = []
     if act.get('sender'): act_rows.append('派单：' + act['sender'])
     if act.get('task'): act_rows.append('目标：' + act['task'])
@@ -285,14 +314,105 @@ def visual_cards(doc: dict, p: dict, snap: dict, rep: dict, base_lines: list, ar
             r_body.append(('• ' + s_t if (style != 'head' and not s_t.startswith(('•', '-', '1.', '2.', '3.', '4.'))) else s_t))
         if not r_body: r_body = [r_st]
         out += [''] + _card(r_head, r_body, card_w, hcol=r_col if r_col != 'dim' else 'accent', max_rows=cap_rows)
-    enter_lbl = ('查看实时交接进度（完后自动进对话）' if hp else '进入实时盯梢（完后自动进对话）' if (eng == 'Agy' and busy)
-                 else '打开 Agy 对话（支持手机远程）' if (eng == 'Agy' and argv) else '直接接入 Claude 会话（Ctrl+Z 返回）' if (eng != 'Agy' and argv) else '后台唤醒/新建并接入会话' if up else '当前不可直接接入（见上方说明）')
+    enter_lbl = ('看交接进度' if hp else '实时盯梢' if (eng == 'Agy' and busy)
+                 else '进入对话' if (eng == 'Agy' and argv) else '接入对话(Ctrl+Z退)' if (eng != 'Agy' and argv) else '唤醒并接入' if up else '暂不可接入')
     k_pill = lambda k, desc: '%s[ %s ]%s %s' % (render.BOLD + render.fg('accent'), k, render.RST, render.fg('dim') + desc + render.RST)
-    foot = ' ' + k_pill('⏎ 回车', enter_lbl) + '  ' + k_pill('d', '驾驶舱') + '  ' + k_pill('/', '秒跳') + '  ' + k_pill('T', '切引擎')
-    if render.dw(render.plain(foot)) > max(16, cols - 2): foot = render.clip(foot, max(16, cols - 2)) + render.RST
+    foot = ' ' + k_pill('⏎ 回车', enter_lbl) + '  ' + k_pill('z', '总裁办') + '  ' + k_pill('d', '驾驶舱') + '  ' + k_pill('/', '秒跳') + '  ' + k_pill('T', '切引擎')
+    if render.dw(render.plain(foot)) > max(16, cols - 2): foot, _ = _ansi_clip(foot, max(16, cols - 2))
     out = out[:max(1, max_lines - 2)] + ['', foot]; return title, out, argv, up, p.get('sid')
+def _one_line_summary(p: dict, cat: str, rep) -> str:
+    eng = p.get('engine', 'Claude')
+    if cat == 'busy':
+        act = agyrun.agy_activity(p['id'], p.get('sid'), busy=True) if eng == 'Agy' else (status.claude_activity(p.get('sid')) or {})
+        s = act.get('steps')[-1] if act.get('steps') else act.get('task') or ''
+        if s: return re.sub(r'^\d{2}:\d{2}\s+[▸✓•]\s*', '', s).strip()
+    if rep and rep.get('body'):
+        for raw in rep['body'].splitlines():
+            t, style = _md_lite(_clean_md_links(raw))
+            s = (t or '').strip().lstrip('>•-').strip()
+            if s and style != 'head' and s not in ('结论', '证据', '关键结果'): return s
+    return ''
+def cockpit_cards(size=None) -> tuple:
+    cols, rows = (100, 40) if size is None else size; card_w = max(14, min(cols - 4, 96)); max_lines = max(6, rows - 5)
+    doc, snap = roster.fast_load(), status.snapshot(status.CACHE_TTL, readonly=True)
+    people = [p for p in roster.people(doc) if p.get('role') != 'helper']
+    open_dec = {}
+    for it in decide.local_items():
+        if it.get('state') == 'open': open_dec.setdefault(it.get('pid'), []).append(it)
+    reps, sts, n_busy, n_wait, n_hot = {}, {}, 0, 0, 0
+    for p in people:
+        rep = posts.latest_report(p['id'], with_body=True); reps[p['id']] = rep
+        c, t = status.of(p, snap, rep); sts[p['id']] = (c, t)
+        if c == 'busy': n_busy += 1
+        elif c == 'wait' or open_dec.get(p['id']): n_wait += 1
+        elif c in ('hot', 'quota'): n_hot += 1
+    base_t = '总裁驾驶舱 · 按部门总览'
+    badge = '在忙 %d · 等你 %d%s · 共 %d 人' % (n_busy, n_wait, (' · 异常 %d' % n_hot if n_hot else ''), len(people))
+    gap = max(1, card_w - render.dw(base_t) - render.dw(badge))
+    title = render.clip(base_t, max(8, card_w - render.dw(badge) - 2)) + ' ' * gap + '\x1b[22m' + render.fg('hot' if n_hot else ('wait' if n_wait else 'busy')) + render.clip(badge, max(6, card_w - 10))
+    wait_rows = []
+    for p in people:
+        c, t = sts[p['id']]; decs = open_dec.get(p['id'], [])
+        if decs:
+            for d in decs[:3]:
+                rec = (' · 推荐 ' + d['recommend']) if d.get('recommend') else ''
+                wait_rows.append('%s• [%s]%s %s%s' % (render.fg('wait'), roster.title(p), render.RST, d.get('title') or d['id'], rec))
+        elif c == 'wait' and p.get('role') in ('console', 'leader'):
+            sm = _one_line_summary(p, c, reps.get(p['id']))
+            wait_rows.append('%s• [%s · %s]%s %s' % (render.fg('wait'), roster.title(p), t, render.RST, sm or '等你回话（按 / 搜名字可直达）'))
+        elif c in ('hot', 'quota'):
+            wait_rows.append('%s✖ [%s · %s]%s %s' % (render.fg('hot'), roster.title(p), t, render.RST, _one_line_summary(p, c, reps.get(p['id'])) or '需要处理'))
+    outside_n = status.outside_waiting(snap, doc)
+    if outside_n: wait_rows.append('%s• [花名册外]%s 还有 %d 个会话在等你（按 a 可看原生 Claude 列表）' % (render.fg('dim'), render.RST, outside_n))
+    failed = mail.failed_notice()
+    if failed: wait_rows.append(render.fg('hot') + '✖ ' + failed + render.RST)
+    out = []
+    if wait_rows:
+        out += _card('需你拍板 / 异常关注（拍板页 %s）' % paths.paiban_url().replace('https://', ''), wait_rows, card_w, hcol='hot' if n_hot else 'wait', max_rows=min(6, max(2, max_lines // 4)))
+    groups = []
+    con = [p for p in people if p.get('role') == 'console']
+    if con: groups.append(('总裁办公室', con[0].get('engine', doc.get('engine', 'Agy')), con))
+    by_d = {}
+    for p in people:
+        if p.get('role') != 'console': by_d.setdefault(p.get('dept') or '其他', []).append(p)
+    dept_order = [d.get('name') for d in doc.get('depts', ()) if d.get('name') in by_d] + [k for k in by_d if k not in {d.get('name') for d in doc.get('depts', ())}]
+    for dn in dept_order:
+        members = by_d[dn]; d_eng = next((d.get('engine') for d in doc.get('depts', ()) if d.get('name') == dn and d.get('engine')), None) or members[0].get('engine', doc.get('engine', 'Agy'))
+        groups.append((dn, d_eng, members))
+    in_w = max(4, card_w - 5); dept_rows = []
+    est_rows = sum(len(ms) + 1 for _, _, ms in groups) + max(0, len(groups) - 1)
+    add_gap = (max_lines - len(out) - 6) >= est_rows
+    for gi, (gname, geng, members) in enumerate(groups):
+        if gi > 0 and add_gap: dept_rows.append('')
+        g_busy = sum(1 for m in members if sts[m['id']][0] == 'busy'); g_wait = sum(1 for m in members if sts[m['id']][0] == 'wait')
+        icon = '✦' if geng == 'Agy' else '✻'; tag = ' · '.join(([('%d在忙' % g_busy)] if g_busy else []) + ([('%d等回/验' % g_wait)] if g_wait else []) or ['待命'])
+        dept_rows.append('%s▸ %s%s %s(%s %s · %s)%s' % (render.BOLD + render.fg('lead' if gname != '总裁办公室' else 'console'), gname, render.RST, render.fg('dim'), geng, icon, tag, render.RST))
+        for m in members:
+            c, t = sts[m['id']]; nm = '总控对话' if m.get('role') == 'console' else m.get('name', m['id'])
+            col = 'busy' if c == 'busy' else ('wait' if c == 'wait' else ('hot' if c in ('hot', 'quota') else ('accent' if c == 'report' else 'dim')))
+            dot = '●' if c in ('busy', 'wait') else ('✖' if c in ('hot', 'quota') else ('✓' if c == 'report' else '▹'))
+            nm_w, st_w = min(17, max(8, in_w // 4)), min(19, max(10, in_w // 4))
+            nm_p = render.pad('  ' + render.clip(nm, nm_w - 3), nm_w); st_p = render.pad(render.clip(dot + ' ' + t, st_w - 1), st_w)
+            sm = _one_line_summary(m, c, reps.get(m['id'])); rest_w = max(0, in_w - render.dw(nm_p) - render.dw(st_p) - 2)
+            sm_s = ('  ' + render.fg('dim') + render.clip(sm, rest_w) + render.RST) if (sm and rest_w >= 8) else ''
+            dept_rows.append('%s%s%s%s%s%s' % (render.fg('text' if c in ('busy', 'wait') else 'dim'), nm_p, render.RST, render.fg(col), st_p, render.RST + sm_s))
+    rem_dept = max_lines - len(out) - (3 if out else 2) - 2
+    if out: out.append('')
+    out += _card('各部门实时总览（按部门分类 · 左栏点名字或按 / 秒跳）', dept_rows, card_w, hcol='accent', max_rows=max(3, rem_dept))
+    rem_feed = max_lines - len(out) - 5
+    if rem_feed >= 2:
+        feed = posts.recent_feed(people, limit=min(4, rem_feed))
+        if feed:
+            f_rows = ['%s%s%s  [%s] %s%s' % (render.fg('dim'), time.strftime('%H:%M', time.localtime(mt)), render.RST, roster.title(fp), fst, (' — ' + fsum if fsum else '')) for mt, fp, fst, fsum in feed]
+            out += [''] + _card('最近交账动态', f_rows, card_w, hcol='busy', max_rows=rem_feed)
+    k_pill = lambda k, desc: '%s[ %s ]%s %s' % (render.BOLD + render.fg('accent'), k, render.RST, render.fg('dim') + desc + render.RST)
+    foot = ' ' + k_pill('⏎ 回车 / z', '回总裁办公室对话') + '  ' + k_pill('/', '按名秒跳') + '  ' + k_pill('T', '切引擎') + '  ' + k_pill('a', '原生Claude列表')
+    if render.dw(render.plain(foot)) > max(16, cols - 2): foot, _ = _ansi_clip(foot, max(16, cols - 2))
+    out = out[:max(1, max_lines - 2)] + ['', foot]; return title, out, None, False, None
 def _screen(pid, fresh=False, size=None, visual=False):
-    if pid == '_outside': lines, argv, up = plan_outside(size); return '总裁驾驶舱 · 等你的事', lines, argv, up, None
+    if pid == '_outside':
+        if visual: return cockpit_cards(size)
+        lines, argv, up = plan_outside(size); return '总裁驾驶舱 · 等你的事', lines, argv, up, None
     try: doc = roster.load() if fresh else roster.fast_load(); p = roster.by_id(doc, pid); pure_agy = bool(p and p.get('role') != 'helper' and p.get('engine') == 'Agy' and roster.target_engine(doc, p) == 'Agy')
     except roster.RosterError: raise
     except roster.LOAD_ERRORS as e: raise roster.RosterError('花名册读不了：%s' % e) from e
@@ -390,7 +510,12 @@ def run(pid):
                 confirm_t = (tgt, time.time() + 5.0); note, shown = ['', render.BOLD + render.fg('wait') + ('⚡ 再按一次 T 确认全员切换到 %s（5 秒内有效，其它键取消）' % lbl) + render.RST], None; continue
             if confirm_t:
                 confirm_t, note, shown = None, [], None
-                if ch not in ('\r', '\n', 'd', 'D', '/'): continue
+                if ch not in ('\r', '\n', 'd', 'D', 'z', 'Z', '/'): continue
+            if ch in ('z', 'Z') or (pid == layout.OUTSIDE and ch in ('\r', '\n') and _screen is _ORIG_SCREEN): paths.silent(lambda: layout.goto(layout.HOME), ext.ExtError); continue
+            if pid == layout.OUTSIDE and ch in ('a', 'A'):
+                shown, note = None, []; key_q.clear(); reset_tty(); c_rc, _ = _attach(pid, ext.argv_sessions(), None); reset_tty()
+                if c_rc == 127: note = ['', '启动失败：命令起不来（claude）。']
+                continue
             if ch in ('d', 'D'): paths.silent(lambda: layout.goto(layout.OUTSIDE), ext.ExtError); continue
             if ch == '/': paths.silent(lambda: paths.touch_stamp(paths.cache_dir() / ('jump-trigger-%s' % pid), time.time())); paths.silent(lambda: ext.zj('move-focus', 'left'), ext.ExtError); continue
             if ch not in ('\r', '\n'): continue

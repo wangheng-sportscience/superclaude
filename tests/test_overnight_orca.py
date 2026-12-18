@@ -388,7 +388,7 @@ class TestOvernightOrca(Case):
         _, h_lines, _, _, _ = pane._call_screen('app-ios', size=(92, 32))
         h_plain = '\n'.join(render.plain(x) for x in h_lines)
         self.assertIn('换引擎交接中 · 第 2/3 步', h_plain)
-        self.assertIn('◉ ② Grok交叉对账', h_plain)
+        self.assertIn('◉ 2. Grok交叉对账', h_plain)
 
         # 3. Claude 引擎同步拥有左侧实时微阶段 + superclaude note + 右侧完全一致的三卡可视化
         roster.update(lambda d: (
@@ -422,7 +422,7 @@ class TestOvernightOrca(Case):
         self.assertIn('核查全量编译状态', c_plain)
         self.assertIn('▸ [跑命令] 运行全套测试检查', c_plain)
         self.assertNotIn('——公司的规矩——', c_plain)
-        self.assertIn('直接接入 Claude 会话', c_plain)
+        self.assertIn('接入对话(Ctrl+Z退)', c_plain)
         self.assertEqual(c_argv[-2:], ['attach', 'joba1111'])
 
     def test_11_right_pane_hotkeys_helper_style_and_supercompany_cli(self):
@@ -548,3 +548,27 @@ class TestOvernightOrca(Case):
         self.assertEqual(captured_argv[0][2], '/compact')
         self.assertIn('"disableSlashCommands":false', ' '.join(captured_argv[0]))
         self.assertTrue(captured_argv[1][2].startswith('任务：\n/Users/demo/task'))
+
+        # 4. 四边闭合卡片严丝合缝（每行同宽、右边框 ╮/│/╯ 完整）+ 驾驶舱按部门分类 + 回车/z 直达总裁办
+        for pid_chk in ('app-ios', '_outside'):
+            for w, h in ((32, 14), (96, 40)):
+                _, chk_lines, _, _, _ = pane._call_screen(pid_chk, size=(w, h))
+                b_lines = [render.plain(x) for x in chk_lines if render.plain(x).startswith(('╭', '│', '╰'))]
+                self.assertTrue(b_lines)
+                self.assertTrue(all(x.endswith(('╮', '│', '╯')) for x in b_lines))
+                self.assertEqual(len({render.dw(x) for x in b_lines}), 1)
+        _, cp_lines, _, _, _ = pane._call_screen('_outside', size=(96, 40))
+        cp_txt = '\n'.join(render.plain(x) for x in cp_lines)
+        self.assertIn('各部门实时总览（按部门分类', cp_txt)
+        self.assertIn('▸ App 开发部', cp_txt)
+        self.assertIn('回总裁办公室对话', cp_txt)
+        self.assertEqual(tui.on_event(st, ('key', 'home')), [('goto', 'zongkong')])
+        self.assertEqual(tui.parse_input(b'z'), [('key', 'home')])
+
+        # 含非 SGR 控制序列（\x1b[2K / \x1b[?25l / 换行）与长折行绝不破坏右边框等宽，亦不丢字
+        dirty_card = pane._card('标题\x1b[2K测试', ['\x1b[2K第一行带非SGR\n第二行\x1b[?25l继续', '普通长文本折行不丢字ABCDEFGHIJKLMNOPQRSTUV1234567890'], 28)
+        d_plain = [render.plain(x) for x in dirty_card]
+        self.assertTrue(all(x.endswith(('╮', '│', '╯')) for x in d_plain))
+        self.assertEqual(len({render.dw(x) for x in d_plain}), 1)
+        joined_d = ''.join(x[1:-1].strip() for x in d_plain[1:-1])
+        self.assertIn('ABCDEFGHIJKLMNOPQRSTUV1234567890', joined_d)
