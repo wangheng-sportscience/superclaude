@@ -2026,6 +2026,44 @@ class TestAgyFixA(Case):
         self.assertIsNone(stripped_doc.get('ref'))
         self.assertIsNone(stripped_doc.get('ref_ts'))
 
+    def test_long_first_handover_turn_starts_reconcile_hold_window_from_turn_end(self):
+        self.fake_home()
+        sid1 = '5b140000-1111-4222-8333-000000000909'
+        roster.update(lambda d: (
+            next(x for x in d['depts'] if x['name'] == 'App 开发部').update(engine='Agy'),
+            roster.set_agy_sid(d, 'app', None),
+            roster.by_id(d, 'app').update(engine='Agy'),
+        ))
+        self.fake('agy_conv_list', 'Saved conversations: 0\n')
+        agyrun.prev_full_file('app').parent.mkdir(parents=True, exist_ok=True)
+        agyrun.prev_full_file('app').write_text('旧对话全文\n', encoding='utf-8')
+        clock = [1000.0]
+        agyrun.update_state('app', handover_stage='wait_turn', handover_id='hid909', handover_at=clock[0])
+        mail.enqueue('app', '【引擎接替交接】第一轮写清单', sender='系统交接', kind='handover', now=clock[0])
+        biz = mail.enqueue('app', '积压的普通业务信', sender='员工', kind='mail', now=clock[0] + 1)
+
+        turns_ran = []
+        def slow_first_turn(prompt, cwd, model_id, timeout, sid=None, on_line=None, allow_slash=False):
+            turns_ran.append(prompt)
+            # 模拟交接第一轮写了 11 分钟（660s > 300s RECONCILE_HOLD_SECONDS）
+            clock[0] += 660.0
+            if on_line:
+                on_line(json.dumps({'event': 'init', 'conversation_id': sid1}))
+                on_line(json.dumps({'event': 'result', 'result': {'status': 'SUCCESS', 'conversation_id': sid1}}))
+            return 0, False, ''
+
+        with mock.patch.object(agyrun.time, 'time', side_effect=lambda: clock[0]), \
+                mock.patch.object(ext, 'agy_stream_turn', side_effect=slow_first_turn), \
+                mock.patch.object(agyrun, 'launch_reconcile_worker', return_value=True):
+            agyrun.run_loop('app')
+
+        # 第一轮跑完后 start_reconcile 必须按结束时刻 1660.0 起算 300s 对账等待窗，绝不能立刻出队普通业务信！
+        self.assertEqual(len(turns_ran), 1)
+        self.assertTrue(biz.is_file())
+        st = agyrun.read_state('app')
+        self.assertEqual(st.get('handover_stage'), 'reconciling')
+        self.assertEqual(st.get('reconcile_started_at'), 1660.0)
+
 
 
 

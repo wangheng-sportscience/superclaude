@@ -770,7 +770,7 @@ def run_loop(pid: str, now=None) -> int:
                     st_prev = read_state(pid); done_kw = ({'handover_at': 0.0} if not st_prev.get('handover_stage') and mdoc.get('kind') == 'handover' and mdoc.get('from') == '系统交接' else {})
                     update_state(pid, failures=0, paused=False, pause_alerted=False, last_state='ok', last_error='',
                                  quota_reset=None, quota_bucket='', last_turn_at=t_end, last_turn_sid=end_sid, turn_kind='', live_phase='', **done_kw)
-                    if st_prev.get('handover_stage') == 'wait_turn': start_reconcile(pid, now=t_now)
+                    if st_prev.get('handover_stage') == 'wait_turn': start_reconcile(pid, now=t_end)
                 elif denied:
                     names = [str(a.get('action') or a) if isinstance(a, dict) else str(a) for a in (denied if isinstance(denied, list) else [denied])]
                     st_den = _inc_fail(pid, 'denied', '被拦：' + '、'.join(names), last_turn_at=t_end, last_turn_sid=end_sid); follow_up = not mdoc.get('followup') and not st_den.get('paused'); hold = bool(refs) and not follow_up
@@ -778,18 +778,18 @@ def run_loop(pid: str, now=None) -> int:
                     if follow_up:
                         follow = ('【系统自动补信】刚才那一轮在无头模式下因动作（%s）需要人工确认被自动拒绝并中止了本轮。' '请换不需要人工确认的做法把刚才的事收尾，或用 `superclaude ask %s <事项.json>` 上报老板拍板。' % ('、'.join(names), pid)); carry = mdoc.get('kind') == 'decide' or bool(refs)
                         if carry: follow += '\n\n——以下为本轮需继续落实的拍板回话原文——\n' + str(mdoc.get('text') or '')
-                        mail.enqueue(pid, follow, sender='系统', kind='decide' if carry else 'denied_followup', ref=refs or None, ref_ts=ref_ts, now=t_now, followup=True)
+                        mail.enqueue(pid, follow, sender='系统', kind='decide' if carry else 'denied_followup', ref=refs or None, ref_ts=ref_ts, now=t_end, followup=True)
                     mail.move_mail(doing_path, '' if hold else 'done')
                     if st_den.get('paused') or hold: notify_pause(person, DECIDE_DENIED if hold else ('被拦：' + '、'.join(names)), t_end)
                 else:
-                    q_rst = _bucket_exhausted_reset(use_model, t_now, hint_quota=_is_quota_error_text(err_text, result_ev))
+                    q_rst = _bucket_exhausted_reset(use_model, t_end, hint_quota=_is_quota_error_text(err_text, result_ev))
                     if q_rst:
                         q_bucket = paths.try_or(lambda: agy.bucket(use_model), '', agy.AgyError); mdoc['due'] = mdoc['quota_due'] = q_rst; mail._atomic_json(doing_path, mdoc)
                         mail.move_mail(doing_path, ''); update_state(pid, last_state='quota', quota_reset=q_rst, quota_bucket=q_bucket,
                                      quota_pid=pid, last_error='额度用完', holder='', turn_kind='', live_phase='', last_turn_at=t_end, last_turn_sid=end_sid)
                         break
                     is_to = bool(timed_out or rc == 3); why_err = '运行超时' if timed_out else ('出错（退出码 %d）' % rc); f_dst = mail.move_mail(doing_path, 'failed') or doing_path
-                    mail._log_mail_failure(person, 'agy 轮转' + why_err, f_dst, t_now)
+                    mail._log_mail_failure(person, 'agy 轮转' + why_err, f_dst, t_end)
                     if refs: mark_decision_refs(refs, delivered=False, failed=True, ref_ts=ref_ts)
                     st_err = _inc_fail(pid, 'error', why_err, last_turn_at=t_end, last_turn_sid=end_sid)
                     if st_err.get('paused'): notify_pause(person, why_err, t_end)
